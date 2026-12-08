@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tree of Life Explorer</title>
+<meta name="description" content="Explore all 2.3 million tips of the Open Tree of Life, from bacteria to blue whales.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='46' fill='%23142019'/><path d='M50 86V52M50 52L30 30M50 52L70 28M30 30L20 16M30 30L38 14M70 28L62 12M70 28L84 18' stroke='%237fd6a0' stroke-width='7' stroke-linecap='round' fill='none'/></svg>">
+<style>
+  :root {
+    --bg: #0d1310;
+    --panel: #131b17;
+    --panel2: #18221d;
+    --line: #26332c;
+    --text: #e4ece6;
+    --muted: #8fa398;
+    --accent: #7fd6a0;
+    --accent2: #e8c26b;
+    --danger: #e0806b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .app { display: grid; grid-template-rows: auto auto 1fr auto; height: 100vh; }
+
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+  .brand h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  .brand small { color: var(--muted); font-size: 12px; }
+  .search { position: relative; flex: 1; max-width: 520px; margin-left: auto; }
+  .search input { width: 100%; padding: 9px 12px 9px 34px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); font-size: 14px; outline: none; }
+  .search input:focus { border-color: var(--accent); }
+  .search svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); opacity: .55; }
+  .results { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 20; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: none; box-shadow: 0 14px 40px rgba(0,0,0,.45); }
+  .results.open { display: block; }
+  .results .r { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; cursor: pointer; }
+  .results .r:hover, .results .r.sel { background: var(--panel2); }
+  .results .r .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .results .note { padding: 9px 12px; color: var(--muted); font-size: 13px; }
+
+  .crumbs { padding: 8px 18px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px;
+    white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  .crumbs a { color: var(--text); opacity: .85; cursor: pointer; }
+  .crumbs a.cur { color: var(--accent); opacity: 1; font-weight: 600; }
+  .crumbs .sep { margin: 0 7px; opacity: .45; }
+
+  main { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
+  .stage { position: relative; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: pointer; }
+  .tip { position: absolute; pointer-events: none; background: rgba(10,15,12,.94); border: 1px solid var(--line);
+    padding: 7px 10px; border-radius: 8px; font-size: 13px; display: none; max-width: 280px; z-index: 5; }
+  .tip b { display: block; }
+  .tip span { color: var(--muted); font-size: 12px; }
+  .busy { position: absolute; top: 0; left: 0; height: 2px; width: 100%; overflow: hidden; opacity: 0; transition: opacity .2s; }
+  .busy.on { opacity: 1; }
+  .busy::after { content: ""; position: absolute; height: 100%; width: 30%; background: var(--accent); animation: slide 1s infinite ease-in-out; }
+  @keyframes slide { from { left: -30%; } to { left: 100%; } }
+  .overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+    color: var(--muted); padding: 30px; }
+  .overlay.hidden { display: none; }
+  .overlay .box { max-width: 460px; }
+  .overlay h2 { color: var(--text); font-size: 18px; margin: 0 0 8px; }
+  .overlay code { background: var(--panel2); padding: 2px 6px; border-radius: 5px; color: var(--accent2); }
+
+  aside { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 18px; }
+  aside h2 { margin: 0 0 4px; font-size: 21px; line-height: 1.25; word-break: break-word; }
+  aside h2 i { font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 14px; }
+  .chip { font-size: 11.5px; padding: 2px 8px; border-radius: 99px; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); }
+  .chip.rank { color: var(--accent); border-color: #2f5a41; }
+  .chip.ext { color: var(--danger); border-color: #5a3a2f; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+  .stat { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+  .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .sect { margin: 16px 0 8px; font-size: 12px; letter-spacing: .6px; text-transform: uppercase; color: var(--muted); }
+  .kids .k { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+  .kids .k:hover { background: var(--panel2); }
+  .kids .k .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kids .k .c { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .kids .k .bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .kids .k .bar i { display: block; height: 100%; }
+  .muted { color: var(--muted); font-size: 12.5px; }
+  .links { display: flex; flex-wrap: wrap; gap: 8px; }
+  .links a { font-size: 13px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); }
+  .soon { margin-top: 18px; border: 1px dashed var(--line); border-radius: 10px; padding: 12px; color: var(--muted); font-size: 13px; }
+  .soon b { color: var(--text); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+
+  footer { padding: 7px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; }
+  footer .grow { flex: 1; }
+
+  @media (max-width: 860px) {
+    main { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
+    aside { border-left: 0; border-top: 1px solid var(--line); }
+    .brand small { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="#142019"/><path d="M50 86V52M50 52L30 30M50 52L70 28M30 30L20 16M30 30L38 14M70 28L62 12M70 28L84 18" stroke="#7fd6a0" stroke-width="7" stroke-linecap="round" fill="none"/></svg>
+      <div><h1>Tree of Life Explorer</h1><small id="subtitle">Open Tree of Life synthesis</small></div>
+    </div>
+    <div class="search">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input id="q" type="search" placeholder="Search any taxon, e.g. Felidae, Quercus, Homo sapiens   ( / )" autocomplete="off" spellcheck="false">
+      <div class="results" id="results"></div>
+    </div>
+  </header>
+  <nav class="crumbs" id="crumbs"></nav>
+  <main>
+    <div class="stage" id="stage">
+      <canvas id="cv"></canvas>
+      <div class="tip" id="tip"></div>
+      <div class="busy" id="busy"></div>
+      <div class="overlay" id="overlay"><div class="box"><h2>Loading the tree of life</h2><div id="overlayMsg">Starting DuckDB…</div></div></div>
+    </div>
+    <aside id="info"></aside>
+  </main>
+  <footer>
+    <span class="grow" id="status"></span>
+    <span>Data: <a href="https://tree.opentreeoflife.org" target="_blank" rel="noopener">Open Tree of Life</a> (CC0)</span>
+    <a href="https://github.com/rlukkoor/tree-of-life-explorer" target="_blank" rel="noopener">GitHub</a>
+  </footer>
+</div>
+
+<script type="module">
+import * as duckdb from "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/+esm";
+
+// ------------------------------------------------------------------ config
+const CONFIG = {
+  // Public R2 URL of the data version, ending in a slash. Fill in after creating the bucket.
+  R2_BASE: "https://pub-REPLACE_ME.r2.dev/v1/",
+  DETAIL_BITS: 10,   // show descendants down to 1/2^10 of the focus clade's tips
+  MAX_RINGS: 12,     // rings drawn outward from the focus
+};
+const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
+const DATA = LOCAL ? new URL("/data/v1/", location.href).href : CONFIG.R2_BASE;
+const TAU = Math.PI * 2, START = -Math.PI / 2;
+const COLS = `pre, pre_end, parent, depth, n_tips, tip_lo, node_id, name, CAST(rank AS VARCHAR) AS rank, extinct`;
+const LOW_RANKS = new Set(["genus", "subgenus", "species", "subspecies", "variety", "forma", "species group", "species subgroup"]);
+
+// ------------------------------------------------------------------ dom
+const $ = (id) => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d"), stage = $("stage"), tipEl = $("tip");
+const fmt = (n) => n.toLocaleString("en-US");
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const bandOf = (n) => 31 - Math.clz32(Math.max(1, n));
+const label = (d) => d.name || "Unnamed clade";
+const busy = (on) => $("busy").classList.toggle("on", on);
+
+// ------------------------------------------------------------------ state
+let conn, manifest, bandInfo = new Map();
+let focus = null, path = [], viewNodes = [], arcs = [], rings = [], geo = null, hover = null;
+let navSeq = 0;
+
+// ------------------------------------------------------------------ duckdb
+async function initDB() {
+  const bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
+  const workerUrl = URL.createObjectURL(new Blob([`importScripts("${bundle.mainWorker}");`], { type: "text/javascript" }));
+  const db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), new Worker(workerUrl));
+  await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+  URL.revokeObjectURL(workerUrl);
+  conn = await db.connect();
+  try { await conn.query("SET enable_http_metadata_cache = true"); } catch (e) { /* older builds */ }
+}
+async function q(sql) {
+  const res = await conn.query(sql);
+  return res.toArray().map((r) => r.toJSON());
+}
+const bandUrl = (k) => `'${DATA}tree/band_${String(k).padStart(2, "0")}.parquet'`;
+
+// Root to focus, inclusive. Every ancestor has at least as many tips, so it sits in a band >= the focus band,
+// and its preorder start is at most max_span before the focus.
+async function fetchPath(pre, band) {
+  const parts = manifest.bands.filter((b) => b.k >= band).map((b) =>
+    `SELECT ${COLS} FROM read_parquet(${bandUrl(b.k)}) WHERE pre BETWEEN ${Math.max(0, pre - b.max_span)} AND ${pre} AND pre_end > ${pre}`);
+  const rows = await q(parts.join(" UNION ALL ") + " ORDER BY pre");
+  return rows;
+}
+// Everything inside the focus clade that is big enough to draw.
+async function fetchView(f) {
+  const kf = bandOf(f.n_tips), k0 = Math.max(0, kf - CONFIG.DETAIL_BITS);
+  const files = manifest.bands.filter((b) => b.k >= k0 && b.k <= kf).map((b) => bandUrl(b.k));
+  return q(`SELECT ${COLS} FROM read_parquet([${files.join(",")}]) WHERE pre >= ${f.pre} AND pre < ${f.pre_end} ORDER BY pre`);
+}
+async function lookupId(id) {
+  const rows = await q(`SELECT pre, band FROM read_parquet('${DATA}tree/ids.parquet') WHERE node_id = '${id.replace(/'/g, "''")}'`);
+  return rows[0] || null;
+}
+
+// ------------------------------------------------------------------ navigation
+async function navigate(pre, band, push = true) {
+  const seq = ++navSeq;
+  busy(true);
+  try {
+    const p = await fetchPath(pre, band);
+    if (seq !== navSeq) return;
+    const f = p[p.length - 1];
+    if (!f || f.pre !== pre) throw new Error("Node not found");
+    const nodes = await fetchView(f);
+    if (seq !== navSeq) return;
+    focus = f; path = p; viewNodes = nodes; hover = null; tipEl.style.display = "none";
+    layout(); draw(); renderCrumbs(); renderInfo();
+    const h = `#id=${encodeURIComponent(f.node_id)}`;
+    if (location.hash !== h) (push ? history.pushState : history.replaceState).call(history, null, "", h);
+    document.title = `${label(f)} · Tree of Life Explorer`;
+    $("status").textContent = `${fmt(nodes.length)} nodes drawn · ${fmt(f.n_tips)} tips in view · data ${manifest.data_version}`;
+  } catch (e) {
+    console.error(e);
+    $("status").textContent = `Could not load that node: ${e.message}`;
+  } finally {
+    if (seq === navSeq) busy(false);
+  }
+}
+const goNode = (d) => navigate(d.pre, bandOf(d.n_tips));
+async function goHash(push = false) {
+  const m = location.hash.match(/id=([^&]+)/);
+  if (m) {
+    const id = decodeURIComponent(m[1]);
+    if (focus && focus.node_id === id) return;
+    const hit = await lookupId(id);
+    if (hit) return navigate(hit.pre, hit.band, push);
+  }
+  const r = manifest.root;
+  return navigate(r.pre, r.band, false);
+}
+window.addEventListener("popstate", () => goHash(false));
+
+// ------------------------------------------------------------------ sunburst
+function layout() {
+  const w = stage.clientWidth, h = stage.clientHeight, dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const R = Math.max(60, Math.min(w, h) / 2 - 14), r0 = R * 0.17;
+  const fd = focus.depth;
+  let maxRel = 1;
+  for (const d of viewNodes) if (d.pre !== focus.pre) maxRel = Math.max(maxRel, d.depth - fd);
+  maxRel = Math.min(maxRel, CONFIG.MAX_RINGS);
+  const radius = (rel) => r0 + (R - r0) * Math.pow(rel / maxRel, 0.8);
+  geo = { w, h, cx: w / 2, cy: h / 2, R, r0, maxRel, radius };
+
+  arcs = []; rings = Array.from({ length: maxRel + 1 }, () => []);
+  for (const d of viewNodes) {
+    const rel = d.depth - fd;
+    if (rel < 1 || rel > maxRel) continue;
+    const a0 = START + (TAU * (d.tip_lo - focus.tip_lo)) / focus.n_tips;
+    const a1 = a0 + (TAU * d.n_tips) / focus.n_tips;
+    const inner = radius(rel - 1), outer = radius(rel);
+    if ((a1 - a0) * outer < 0.35) continue;
+    const mid = (d.tip_lo + d.n_tips / 2 - focus.tip_lo) / focus.n_tips;
+    const hue = (150 + 360 * mid) % 360;
+    const a = { d, rel, a0, a1, inner, outer, hue };
+    arcs.push(a); rings[rel].push(a);
+  }
+}
+
+function arcColor(a, hot) {
+  const l = Math.min(70, 34 + a.rel * 2.6) + (hot ? 14 : 0);
+  return `hsl(${a.hue.toFixed(1)} ${hot ? 62 : 48}% ${l}%)`;
+}
+
+function draw() {
+  if (!geo) return;
+  const { w, h, cx, cy, r0 } = geo;
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineWidth = 0.6;
+  ctx.strokeStyle = "#0d1310";
+  for (const a of arcs) {
+    ctx.globalAlpha = a.d.extinct ? 0.5 : 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, a.outer, a.a0, a.a1);
+    ctx.arc(cx, cy, a.inner, a.a1, a.a0, true);
+    ctx.closePath();
+    ctx.fillStyle = arcColor(a, hover === a);
+    ctx.fill();
+    if ((a.a1 - a.a0) * a.outer > 3) ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // labels
+  ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(255,255,255,.93)";
+  for (const a of arcs) {
+    if (!a.d.name) continue;
+    const text = a.d.name + (a.d.extinct ? " †" : "");
+    const tw = ctx.measureText(text).width;
+    const rm = (a.inner + a.outer) / 2, thick = a.outer - a.inner;
+    const arcLen = (a.a1 - a.a0) * rm, mid = (a.a0 + a.a1) / 2;
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (arcLen > tw + 10 && thick > 14) {
+      if (Math.sin(mid) > 0) { ctx.rotate(mid - Math.PI / 2); ctx.fillText(text, 0, rm); }
+      else { ctx.rotate(mid + Math.PI / 2); ctx.fillText(text, 0, -rm); }
+    } else if (thick > tw + 8 && arcLen > 12) {
+      if (Math.cos(mid) < 0) { ctx.rotate(mid + Math.PI); ctx.fillText(text, -rm, 0); }
+      else { ctx.rotate(mid); ctx.fillText(text, rm, 0); }
+    }
+    ctx.restore();
+  }
+
+  // center
+  const up = path.length > 1;
+  ctx.beginPath(); ctx.arc(cx, cy, r0 - 3, 0, TAU);
+  ctx.fillStyle = hover === "center" && up ? "#1d2b23" : "#141d18"; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = "#2c3d33"; ctx.stroke();
+  ctx.fillStyle = "#e4ece6";
+  ctx.font = `600 ${Math.max(11, Math.min(16, r0 / 5))}px ui-sans-serif, system-ui, sans-serif`;
+  const lines = wrap(label(focus), r0 * 1.6);
+  const lh = Math.max(13, Math.min(19, r0 / 4.2));
+  let y = cy - ((lines.length - 1) * lh) / 2 - 9;
+  for (const ln of lines) { ctx.fillText(ln, cx, y); y += lh; }
+  ctx.font = "11.5px ui-sans-serif, system-ui, sans-serif";
+  ctx.fillStyle = "#8fa398";
+  ctx.fillText(`${fmt(focus.n_tips)} tips`, cx, y + 2);
+  if (up) { ctx.fillStyle = hover === "center" ? "#7fd6a0" : "#5d7266"; ctx.fillText("▲ up one level", cx, y + 18); }
+}
+
+function wrap(text, maxW) {
+  const words = text.split(" "), lines = [];
+  let cur = "";
+  for (const wd of words) {
+    const t = cur ? cur + " " + wd : wd;
+    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = wd; } else cur = t;
+  }
+  if (cur) lines.push(cur);
+  if (lines.length > 3) { lines.length = 3; lines[2] += "…"; }
+  return lines;
+}
+
+function hit(ev) {
+  if (!geo) return null;
+  const rect = cv.getBoundingClientRect();
+  const x = ev.clientX - rect.left - geo.cx, y = ev.clientY - rect.top - geo.cy;
+  const r = Math.hypot(x, y);
+  if (r < geo.r0) return "center";
+  if (r > geo.R) return null;
+  let rel = 1;
+  while (rel < geo.maxRel && r >= geo.radius(rel)) rel++;
+  let t = Math.atan2(y, x) - START;
+  t = ((t % TAU) + TAU) % TAU;
+  const ang = START + t;
+  for (const a of rings[rel] || []) if (ang >= a.a0 && ang < a.a1) return a;
+  return null;
+}
+
+cv.addEventListener("mousemove", (ev) => {
+  const hv = hit(ev);
+  if (hv !== hover) { hover = hv; draw(); }
+  if (hv && hv !== "center") {
+    const d = hv.d, rect = stage.getBoundingClientRect();
+    tipEl.innerHTML = `<b>${esc(label(d))}${d.extinct ? " †" : ""}</b><span>${d.rank ? esc(d.rank) + " · " : ""}${fmt(d.n_tips)} tips</span>`;
+    tipEl.style.display = "block";
+    const tx = Math.min(ev.clientX - rect.left + 14, rect.width - tipEl.offsetWidth - 8);
+    tipEl.style.left = tx + "px"; tipEl.style.top = ev.clientY - rect.top + 14 + "px";
+  } else tipEl.style.display = "none";
+});
+cv.addEventListener("mouseleave", () => { hover = null; tipEl.style.display = "none"; draw(); });
+cv.addEventListener("click", (ev) => {
+  const hv = hit(ev);
+  if (hv === "center") { if (path.length > 1) goNode(path[path.length - 2]); }
+  else if (hv) goNode(hv.d);
+});
+new ResizeObserver(() => { if (focus) { layout(); draw(); } }).observe(stage);
+
+// ------------------------------------------------------------------ side panels
+function renderCrumbs() {
+  let items = path.filter((d, i) => i === 0 || i === path.length - 1 || d.name);
+  let html = "";
+  if (items.length > 12) items = [...items.slice(0, 2), null, ...items.slice(-9)];
+  items.forEach((d, i) => {
+    if (i) html += `<span class="sep">›</span>`;
+    html += d ? `<a data-pre="${d.pre}" data-n="${d.n_tips}" class="${d.pre === focus.pre ? "cur" : ""}">${esc(label(d))}</a>` : "…";
+  });
+  $("crumbs").innerHTML = html;
+  $("crumbs").scrollLeft = 1e6;
+}
+$("crumbs").addEventListener("click", (ev) => {
+  const a = ev.target.closest("a[data-pre]");
+  if (a) navigate(+a.dataset.pre, bandOf(+a.dataset.n));
+});
+
+function renderInfo() {
+  const f = focus;
+  const kids = viewNodes.filter((d) => d.parent === f.pre).sort((a, b) => b.n_tips - a.n_tips);
+  const shownTips = kids.reduce((s, d) => s + d.n_tips, 0);
+  const ott = (f.node_id.match(/^ott(\d+)$/) || [])[1];
+  const nm = label(f);
+  const title = LOW_RANKS.has(f.rank) ? `<i>${esc(nm)}</i>` : esc(nm);
+  const parent = path.length > 1 ? path[path.length - 2] : null;
+  let html = `<h2>${title}</h2><div class="chips">`;
+  if (f.rank) html += `<span class="chip rank">${esc(f.rank)}</span>`;
+  if (f.extinct) html += `<span class="chip ext">† extinct</span>`;
+  html += `<span class="chip mono">${esc(f.node_id)}</span></div>`;
+  html += `<div class="stats">
+    <div class="stat"><b>${fmt(f.n_tips)}</b><span>tips (mostly species)</span></div>
+    <div class="stat"><b>${f.depth}</b><span>levels below the root</span></div>
+    <div class="stat"><b>${fmt(kids.length)}</b><span>subclades drawn</span></div>
+    <div class="stat"><b>${parent ? ((100 * f.n_tips) / parent.n_tips).toFixed(f.n_tips / parent.n_tips < 0.01 ? 2 : 1) + "%" : "100%"}</b><span>of parent clade</span></div>
+  </div>`;
+  if (!f.name) html += `<p class="muted">Open Tree gives this node no name. It's the most recent common ancestor of two taxa (${esc(f.node_id)}), usually a clade supported by published phylogenies.</p>`;
+  if (kids.length) {
+    html += `<div class="sect">Largest subclades</div><div class="kids">`;
+    for (const d of kids.slice(0, 30)) {
+      const pct = (100 * d.n_tips) / f.n_tips;
+      const hue = (150 + 360 * ((d.tip_lo + d.n_tips / 2 - f.tip_lo) / f.n_tips)) % 360;
+      html += `<div class="k" data-pre="${d.pre}" data-n="${d.n_tips}"><span class="n">${LOW_RANKS.has(d.rank) ? `<i>${esc(label(d))}</i>` : esc(label(d))}${d.extinct ? " †" : ""}</span><span class="c">${fmt(d.n_tips)}</span><span class="bar"><i style="width:${Math.max(1.5, pct)}%;background:hsl(${hue} 48% 48%)"></i></span></div>`;
+    }
+    html += `</div>`;
+    if (kids.length > 30) html += `<p class="muted">Plus ${fmt(kids.length - 30)} more drawn in the wheel.</p>`;
+    if (shownTips < f.n_tips) html += `<p class="muted">${fmt(f.n_tips - shownTips)} tips sit in lineages too small to draw at this zoom. Click a subclade to go deeper.</p>`;
+  } else if (f.n_tips === 1) {
+    html += `<p class="muted">This is a tip of the tree.</p>`;
+  }
+  html += `<div class="sect">Learn more</div><div class="links">`;
+  if (ott) html += `<a href="https://tree.opentreeoflife.org/taxonomy/browse?id=${ott}" target="_blank" rel="noopener">Open Tree</a>`;
+  if (f.name) {
+    html += `<a href="https://www.gbif.org/species/search?q=${encodeURIComponent(f.name)}" target="_blank" rel="noopener">GBIF</a>`;
+    html += `<a href="https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(f.name)}" target="_blank" rel="noopener">Wikipedia</a>`;
+  }
+  html += `</div><div class="soon"><b>Range map</b><br>Where this clade has been recorded, from GBIF occurrences. Coming in Phase 2.</div>`;
+  $("info").innerHTML = html;
+  $("info").scrollTop = 0;
+}
+$("info").addEventListener("click", (ev) => {
+  const k = ev.target.closest(".k[data-pre]");
+  if (k) navigate(+k.dataset.pre, bandOf(+k.dataset.n));
+});
+
+// ------------------------------------------------------------------ search
+const shardCache = new Map();
+const normKey = (s) => s.normalize("NFKD").replace(/[^\x00-\x7f]/g, "").toLowerCase().replace(/[^a-z]/g, "_");
+async function shard(key) {
+  if (!shardCache.has(key)) {
+    shardCache.set(key, fetch(`${DATA}search/${key}.json`).then((r) => (r.ok ? r.json() : [])).catch(() => [])
+      .then((rows) => rows.map((r) => ({ name: r[0], node_id: r[1], pre: r[2], n_tips: r[3], rank: r[4], key: normKey(r[0]) }))));
+  }
+  return shardCache.get(key);
+}
+let results = [], sel = 0, searchSeq = 0, timer;
+const resEl = $("results"), qEl = $("q");
+qEl.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(runSearch, 120); });
+async function runSearch() {
+  const raw = qEl.value.trim(), k = normKey(raw), seq = ++searchSeq;
+  if (k.length < (manifest.search.min_chars || 2)) { resEl.classList.remove("open"); return; }
+  const k2 = (k + "__").slice(0, 2), split = manifest.search.split.includes(k2);
+  if (split && k.length < 3) { showNote("Keep typing…"); return; }
+  const rows = await shard(split ? (k + "___").slice(0, 3) : k2);
+  if (seq !== searchSeq) return;
+  results = [];
+  for (const r of rows) { if (r.key.startsWith(k)) { results.push(r); if (results.length >= 12) break; } }
+  sel = 0;
+  if (!results.length) { showNote("No matches"); return; }
+  renderResults();
+}
+function showNote(t) { resEl.innerHTML = `<div class="note">${t}</div>`; resEl.classList.add("open"); results = []; }
+function renderResults() {
+  resEl.innerHTML = results.map((r, i) =>
+    `<div class="r ${i === sel ? "sel" : ""}" data-i="${i}"><span>${LOW_RANKS.has(r.rank) ? `<i>${esc(r.name)}</i>` : esc(r.name)}</span><span class="meta">${r.rank ? esc(r.rank) + " · " : ""}${fmt(r.n_tips)} tips</span></div>`).join("");
+  resEl.classList.add("open");
+}
+function pick(r) { resEl.classList.remove("open"); qEl.blur(); navigate(r.pre, bandOf(r.n_tips)); }
+resEl.addEventListener("mousedown", (ev) => { const el = ev.target.closest(".r"); if (el) { ev.preventDefault(); pick(results[+el.dataset.i]); } });
+qEl.addEventListener("keydown", (ev) => {
+  if (ev.key === "ArrowDown" && results.length) { sel = (sel + 1) % results.length; renderResults(); ev.preventDefault(); }
+  else if (ev.key === "ArrowUp" && results.length) { sel = (sel - 1 + results.length) % results.length; renderResults(); ev.preventDefault(); }
+  else if (ev.key === "Enter" && results[sel]) pick(results[sel]);
+  else if (ev.key === "Escape") { resEl.classList.remove("open"); qEl.blur(); }
+});
+qEl.addEventListener("blur", () => setTimeout(() => resEl.classList.remove("open"), 150));
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "/" && document.activeElement !== qEl) { ev.preventDefault(); qEl.focus(); qEl.select(); }
+});
+
+// ------------------------------------------------------------------ boot
+(async function boot() {
+  try {
+    const r = await fetch(DATA + "manifest.json");
+    if (!r.ok) throw new Error(`manifest.json returned ${r.status}`);
+    manifest = await r.json();
+    $("subtitle").textContent = `Open Tree synthesis ${manifest.sources.opentree_synthesis} · ${fmt(manifest.n_tips)} tips`;
+    $("overlayMsg").textContent = "Starting DuckDB…";
+    await initDB();
+    $("overlayMsg").textContent = "Reading the tree…";
+    await goHash(false);
+    $("overlay").classList.add("hidden");
+  } catch (e) {
+    console.error(e);
+    $("overlay").innerHTML = `<div class="box"><h2>Couldn't load the data</h2><p>${esc(e.message)}</p>
+      <p>Locally, build it with <code>python3 pipeline/01_tree.py</code> and serve with <code>python3 scripts/dev_server.py</code>.
+      In production, check <code>CONFIG.R2_BASE</code> and the bucket's CORS policy.</p></div>`;
+  }
+})();
+</script>
+</body>
+</html>

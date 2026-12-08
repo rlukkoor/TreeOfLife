@@ -1,0 +1,17 @@
+# Data never goes in git (it lives in R2)
+data/
+*.parquet
+*.tgz
+*.tre
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Secrets and OS clutter
+.env
+.dev.vars
+.DS_Store
+.wrangler/
+node_modules/
