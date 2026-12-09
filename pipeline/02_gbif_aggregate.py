@@ -1,26 +1,35 @@
 #!/usr/bin/env python3
 """
-Phase 2, step 1: aggregate GBIF occurrences into H3 cells per species.
+Phase 2, step 1: aggregate GBIF occurrences into H3 cells per species. Resumable.
 
-Reads the GBIF monthly snapshot (Parquet on AWS Open Data, no credentials needed)
-and writes, under --out (default data/work/gbif):
+The snapshot (about 10,000 Parquet files on AWS Open Data, no credentials needed) is read in
+batches. Each finished batch is saved under --work, so you can stop at any time (Ctrl+C) and
+run the exact same command later to carry on. When every batch is done, the final step merges
+them and writes, under --out (default data/work/gbif):
 
   species.parquet        sid, kingdom, species, n_records, n_cells
   occ_species.parquet    sid, h3 (res 5 cell), decade, n
   datasets.csv           datasetkey, n   (for registering a GBIF derived dataset DOI)
   meta.json              snapshot, filters, totals
 
-Quick test on a laptop (one class):
-  python3 pipeline/02_gbif_aggregate.py --snapshot 2026-12-01 --filter "class = 'Mammalia'"
+Full run on a Mac, working files on an external drive:
+  caffeinate -i python3 pipeline/02_gbif_aggregate.py --snapshot 2026-12-01 \\
+      --work /Volumes/DRIVE/gbif --memory 8GB
 
-Full run (EC2 in us-east-1, next to the bucket):
-  python3 pipeline/02_gbif_aggregate.py --snapshot 2026-12-01 --memory 100GB --temp /mnt/nvme/tmp --db /mnt/nvme/work.duckdb
+Quick test (one class):
+  python3 pipeline/02_gbif_aggregate.py --snapshot 2026-12-01 --filter "class = 'Mammalia'" --work /tmp/gbif_mammals
+
+Other useful flags:
+  --max-hours 8      stop cleanly after the batch that passes 8 hours
+  --status           show progress and exit
+  --restart          throw away saved batches and start over
 
 GBIF now classifies against Catalogue of Life, and specieskey is a string id, so this step
 keeps the species *name* and the crosswalk to Open Tree (03_ranges.py) matches on names.
 """
 import argparse
 import json
+import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,10 +44,17 @@ BAD_ISSUES = [
 ]
 NEEDED = {"species", "kingdom", "decimallatitude", "decimallongitude", "year", "datasetkey",
           "occurrencestatus", "basisofrecord", "coordinateuncertaintyinmeters", "issue", "license"}
+SETTINGS_KEYS = ("snapshot", "source", "filter", "max_uncertainty", "exclude_nc", "batch_files")
 
 
 def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def fmt_dur(sec):
+    sec = int(sec)
+    h, m = divmod(sec // 60, 60)
+    return f"{h}h {m:02d}m" if h else f"{m}m {sec % 60:02d}s"
 
 
 def register_python_h3(con):
@@ -53,15 +69,9 @@ def register_python_h3(con):
     con.create_function("h3_latlng_to_cell", cells, ["DOUBLE", "DOUBLE", "INTEGER"], "UBIGINT", type="arrow")
 
 
-def connect(db_path, memory, temp, threads):
-    con = duckdb.connect(str(db_path))
+def connect(db_path, memory, temp, threads, need_h3=False):
+    con = duckdb.connect(str(db_path) if db_path else ":memory:")
     con.execute("INSTALL httpfs; LOAD httpfs;")
-    try:
-        con.execute("INSTALL h3 FROM community; LOAD h3;")
-        log("Using the DuckDB h3 extension")
-    except Exception as e:  # not published for every DuckDB version and platform
-        log(f"h3 extension unavailable ({str(e).splitlines()[0][:90]}...), using the Python h3 library instead")
-        register_python_h3(con)
     con.execute("SET s3_region = 'us-east-1';")
     con.execute("SET preserve_insertion_order = false;")
     con.execute("SET enable_progress_bar = true;")
@@ -72,48 +82,29 @@ def connect(db_path, memory, temp, threads):
         con.execute(f"SET temp_directory = '{temp}';")
     if threads:
         con.execute(f"SET threads = {int(threads)};")
+    if need_h3:
+        try:
+            con.execute("INSTALL h3 FROM community; LOAD h3;")
+            log("Using the DuckDB h3 extension")
+        except Exception as e:  # not published for every DuckDB version and platform
+            log(f"h3 extension unavailable ({str(e).splitlines()[0][:80]}...), using the Python h3 library instead")
+            register_python_h3(con)
     return con
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--snapshot", required=True, help="GBIF snapshot date, e.g. 2026-12-01 "
-                    "(list them: aws s3 ls --no-sign-request s3://gbif-open-data-us-east-1/occurrence/)")
-    ap.add_argument("--source", help="Override the Parquet glob (default: the us-east-1 snapshot)")
-    ap.add_argument("--filter", default="", help="Extra SQL WHERE clause, e.g. \"kingdom = 'Plantae'\"")
-    ap.add_argument("--res", type=int, default=5, help="H3 resolution (default 5, about 250 km2)")
-    ap.add_argument("--max-uncertainty", type=float, default=50000, help="Drop records less precise than this (meters)")
-    ap.add_argument("--exclude-nc", action="store_true", help="Drop CC BY-NC records")
-    ap.add_argument("--out", type=Path, default=ROOT / "data" / "work" / "gbif")
-    ap.add_argument("--memory", help="DuckDB memory limit, e.g. 100GB")
-    ap.add_argument("--temp", help="Spill directory (use fast local disk)")
-    ap.add_argument("--db", type=Path, help="Working DuckDB file (default: <out>/work.duckdb; put it on fast local disk)")
-    ap.add_argument("--threads", type=int)
-    args = ap.parse_args()
-
-    src = args.source or f"s3://gbif-open-data-us-east-1/occurrence/{args.snapshot}/occurrence.parquet/*"
-    out = args.out
-    out.mkdir(parents=True, exist_ok=True)
-    db_path = args.db or out / "work.duckdb"
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    if db_path.exists():
-        db_path.unlink()
-    con = connect(db_path, args.memory, args.temp, args.threads)
-
-    log(f"Checking schema of {src}")
-    cols = {r[0].lower() for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet('{src}')").fetchall()}
-    missing = NEEDED - cols
-    if missing:
-        raise SystemExit(f"Snapshot is missing columns {sorted(missing)}. GBIF may have renamed fields; "
-                         f"available: {sorted(cols)}")
-
+def batch_sql(files, args):
+    lst = "[" + ", ".join(f"'{f}'" for f in files) + "]"
     issues = ", ".join(f"'{i}'" for i in BAD_ISSUES)
     extra = f"AND ({args.filter})" if args.filter else ""
-    nc = "AND coalesce(license, '') NOT ILIKE '%by-nc%' AND coalesce(license, '') NOT ILIKE '%BY_NC%'" if args.exclude_nc else ""
-    con.execute(f"""
-        CREATE VIEW occ AS
-        SELECT kingdom, species, decimallatitude AS lat, decimallongitude AS lon, year, datasetkey
-        FROM read_parquet('{src}')
+    nc = ("AND coalesce(license, '') NOT ILIKE '%by-nc%' AND coalesce(license, '') NOT ILIKE '%BY_NC%'"
+          if args.exclude_nc else "")
+    # Records are collapsed to a ~1 km grid right away (eBird and friends repeat the same spots
+    # millions of times). Res 5 hexes are ~250 km2, so the rounding is invisible.
+    return f"""
+        SELECT kingdom, species,
+               round(decimallatitude, 2) AS lat, round(decimallongitude, 2) AS lon,
+               (year // 10 * 10)::SMALLINT AS decade, datasetkey, count(*)::BIGINT AS n
+        FROM read_parquet({lst})
         WHERE species IS NOT NULL AND species <> ''
           AND decimallatitude BETWEEN -90 AND 90
           AND decimallongitude BETWEEN -180 AND 180
@@ -124,72 +115,216 @@ def main():
           AND NOT list_has_any(coalesce(issue, []::VARCHAR[]), [{issues}])
           {nc}
           {extra}
-    """)
-
-    # Collapse records to a ~1 km grid first (eBird and friends repeat the same spots millions of times),
-    # then assign H3 cells to the distinct points only. Res 5 hexes are ~250 km2, so the rounding is invisible.
-    # This is the only pass over S3. Keeping datasetkey here lets the citation counts come from local data.
-    log("Pass 1: reading the snapshot once and collapsing records to distinct points (the long step)")
-    con.execute("""
-        CREATE TABLE pts AS
-        SELECT kingdom, species, round(lat, 2) AS lat, round(lon, 2) AS lon,
-               (year // 10 * 10)::SMALLINT AS decade, datasetkey, count(*)::BIGINT AS n
-        FROM occ GROUP BY ALL
-    """)
-    log("Pass 2: assigning H3 cells to distinct coordinates")
-    con.execute(f"""
-        CREATE TABLE cells AS
-        SELECT lat, lon, h3_latlng_to_cell(lat, lon, {args.res})::BIGINT AS h3
-        FROM (SELECT DISTINCT lat, lon FROM pts)
-    """)
-    con.execute("""
-        CREATE TABLE agg AS
-        SELECT p.kingdom, p.species, c.h3, p.decade, sum(p.n)::INTEGER AS n
-        FROM pts p JOIN cells c USING (lat, lon)
         GROUP BY ALL
-    """)
-    log("Counting records per dataset (for the GBIF citation)")
-    con.execute(f"COPY (SELECT datasetkey, sum(n)::BIGINT AS n FROM pts GROUP BY 1 ORDER BY n DESC) "
-                f"TO '{out / 'datasets.csv'}' (HEADER)")
-    con.execute("DROP TABLE pts; DROP TABLE cells;")
-    if con.execute("SELECT count(*) FROM agg").fetchone()[0] == 0:
+    """
+
+
+# ---------------------------------------------------------------- state
+def load_or_init_state(args, src):
+    work = args.work
+    state_path = work / "state.json"
+    settings = {
+        "snapshot": args.snapshot, "source": src, "filter": args.filter or None,
+        "max_uncertainty": args.max_uncertainty, "exclude_nc": args.exclude_nc, "batch_files": args.batch_files,
+    }
+    if args.restart and work.exists():
+        log(f"--restart: removing saved batches in {work}")
+        shutil.rmtree(work / "batches", ignore_errors=True)
+        state_path.unlink(missing_ok=True)
+    if state_path.exists():
+        state = json.loads(state_path.read_text())
+        old = {k: state["settings"].get(k) for k in SETTINGS_KEYS}
+        if old != settings:
+            diff = {k: (old[k], settings[k]) for k in SETTINGS_KEYS if old[k] != settings[k]}
+            raise SystemExit(f"{work} holds batches made with different settings {diff}.\n"
+                             f"Use the original settings to resume, a different --work folder, or add --restart.")
+        return state
+    if args.status:
+        raise SystemExit(f"No run found in {work}.")
+    log(f"Listing files in {src}")
+    con = connect(None, None, None, None)
+    files = [r[0] for r in con.execute(f"SELECT file FROM glob('{src}') ORDER BY file").fetchall()]
+    if not files:
+        raise SystemExit(f"No files match {src}")
+    cols = {r[0].lower() for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet('{files[0]}')").fetchall()}
+    missing = NEEDED - cols
+    if missing:
+        raise SystemExit(f"Snapshot is missing columns {sorted(missing)}. GBIF may have renamed fields; "
+                         f"run pipeline/gbif_probe.py --snapshot {args.snapshot} to inspect.")
+    con.close()
+    n = args.batch_files
+    batches = [files[i:i + n] for i in range(0, len(files), n)]
+    state = {"settings": settings, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             "n_files": len(files), "batches": batches}
+    work.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state))
+    log(f"New run: {len(files):,} files in {len(batches)} batches of up to {n}, saved to {work}")
+    return state
+
+
+def batch_path(work, i):
+    return work / "batches" / f"batch_{i:05d}.parquet"
+
+
+def done_batches(work, total):
+    return [i for i in range(total) if batch_path(work, i).exists()]
+
+
+# ---------------------------------------------------------------- phases
+def run_batches(args, state):
+    work, batches = args.work, state["batches"]
+    (work / "batches").mkdir(parents=True, exist_ok=True)
+    for f in (work / "batches").glob("*.tmp"):
+        f.unlink()
+    todo = [i for i in range(len(batches)) if not batch_path(work, i).exists()]
+    if not todo:
+        return True
+    log(f"{len(batches) - len(todo)} of {len(batches)} batches already done, {len(todo)} to go. "
+        f"Press Ctrl+C any time to pause; rerun the same command to resume.")
+    con = connect(None, args.memory, args.temp, args.threads)
+    con.execute("SET enable_progress_bar = false;")
+    started, times, ran = time.time(), [], 0
+    try:
+        for i in todo:
+            if args.max_batches is not None and ran >= args.max_batches:
+                log(f"Stopping after {ran} batches (--max-batches).")
+                return False
+            if args.max_hours is not None and time.time() - started > args.max_hours * 3600:
+                log(f"Stopping: --max-hours {args.max_hours} reached.")
+                return False
+            out, tmp = batch_path(work, i), batch_path(work, i).with_suffix(".tmp")
+            t0 = time.time()
+            for attempt in range(1, 4):
+                try:
+                    con.execute(f"COPY ({batch_sql(batches[i], args)}) TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)")
+                    break
+                except (duckdb.IOException, duckdb.HTTPException) as e:
+                    tmp.unlink(missing_ok=True)
+                    if attempt == 3:
+                        raise SystemExit(f"Batch {i} failed 3 times ({str(e).splitlines()[0][:120]}). "
+                                         f"Check your connection and rerun the same command to resume.")
+                    wait = 30 * attempt
+                    log(f"  batch {i}: network error, retrying in {wait}s ({str(e).splitlines()[0][:80]})")
+                    time.sleep(wait)
+            tmp.rename(out)
+            ran += 1
+            times.append(time.time() - t0)
+            done = len(batches) - len(todo) + ran
+            avg = sum(times[-10:]) / len(times[-10:])
+            log(f"  batch {i + 1}/{len(batches)} done in {fmt_dur(times[-1])}  "
+                f"[{done}/{len(batches)} complete, about {fmt_dur(avg * (len(batches) - done))} left]")
+    except (KeyboardInterrupt, duckdb.InterruptException):
+        for f in (work / "batches").glob("*.tmp"):
+            f.unlink()
+        done = len(done_batches(work, len(batches)))
+        print()
+        log(f"Paused. {done} of {len(batches)} batches saved in {work}. Run the same command to resume.")
+        raise SystemExit(0)
+    finally:
+        con.close()
+    return True
+
+
+def finalize(args, state):
+    work, out = args.work, args.out
+    out.mkdir(parents=True, exist_ok=True)
+    db_path = work / "final.duckdb"
+    db_path.unlink(missing_ok=True)
+    con = connect(db_path, args.memory, args.temp or str(work / "tmp"), args.threads, need_h3=True)
+    parts = f"'{work}/batches/batch_*.parquet'"
+    try:
+        log("Merging batches into distinct points")
+        con.execute(f"""
+            CREATE TABLE pts AS
+            SELECT kingdom, species, lat, lon, decade, sum(n)::BIGINT AS n
+            FROM read_parquet({parts}) GROUP BY ALL
+        """)
+        if con.execute("SELECT count(*) FROM pts").fetchone()[0] == 0:
+            raise SystemExit("No records survived the filters, so nothing was written. "
+                             f"Run pipeline/gbif_probe.py --snapshot {args.snapshot}"
+                             + (f" --where \"{args.filter}\"" if args.filter else "") + " to see which filter drops them.")
+        log(f"Assigning H3 res {args.res} cells to distinct coordinates")
+        con.execute(f"""
+            CREATE TABLE cells AS
+            SELECT lat, lon, h3_latlng_to_cell(lat, lon, {args.res})::BIGINT AS h3
+            FROM (SELECT DISTINCT lat, lon FROM pts)
+        """)
+        log("Aggregating species x cell x decade")
+        con.execute("""
+            CREATE TABLE agg AS
+            SELECT p.kingdom, p.species, c.h3, p.decade, sum(p.n)::INTEGER AS n
+            FROM pts p JOIN cells c USING (lat, lon)
+            GROUP BY ALL
+        """)
+        con.execute("DROP TABLE pts; DROP TABLE cells;")
+        log("Counting records per dataset (for the GBIF citation)")
+        con.execute(f"COPY (SELECT datasetkey, sum(n)::BIGINT AS n FROM read_parquet({parts}) GROUP BY 1 ORDER BY n DESC) "
+                    f"TO '{out / 'datasets.csv'}' (HEADER)")
+        log("Building species table")
+        con.execute("""
+            CREATE TABLE sp AS
+            SELECT row_number() OVER (ORDER BY kingdom, species)::INTEGER AS sid, kingdom, species,
+                   sum(n)::BIGINT AS n_records, count(DISTINCT h3)::INTEGER AS n_cells
+            FROM agg GROUP BY kingdom, species
+        """)
+        con.execute(f"COPY sp TO '{out / 'species.parquet'}' (FORMAT parquet, COMPRESSION zstd)")
+        log("Writing occ_species.parquet")
+        con.execute(f"""
+            COPY (SELECT sp.sid, agg.h3, agg.decade, agg.n FROM agg JOIN sp USING (kingdom, species) ORDER BY sid, h3)
+            TO '{out / 'occ_species.parquet'}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 122880)
+        """)
+        rows, recs, nsp = con.execute(
+            "SELECT (SELECT count(*) FROM agg), (SELECT sum(n) FROM agg), (SELECT count(*) FROM sp)").fetchone()
+    finally:
         con.close()
         db_path.unlink(missing_ok=True)
-        raise SystemExit("No records survived the filters, so nothing was written. "
-                         "Run pipeline/gbif_probe.py --snapshot " + args.snapshot +
-                         (f" --where \"{args.filter}\"" if args.filter else "") + " to see which filter drops them.")
-    log("Building species table")
-    con.execute("""
-        CREATE TABLE sp AS
-        SELECT row_number() OVER (ORDER BY kingdom, species)::INTEGER AS sid, kingdom, species,
-               sum(n)::BIGINT AS n_records, count(DISTINCT h3)::INTEGER AS n_cells
-        FROM agg GROUP BY kingdom, species
-    """)
-    con.execute(f"COPY sp TO '{out / 'species.parquet'}' (FORMAT parquet, COMPRESSION zstd)")
-    log("Writing occ_species.parquet")
-    con.execute(f"""
-        COPY (SELECT sp.sid, agg.h3, agg.decade, agg.n FROM agg JOIN sp USING (kingdom, species) ORDER BY sid, h3)
-        TO '{out / 'occ_species.parquet'}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 122880)
-    """)
+        shutil.rmtree(work / "tmp", ignore_errors=True)
 
-
-    rows, recs, nsp = con.execute("SELECT (SELECT count(*) FROM agg), (SELECT sum(n) FROM agg), (SELECT count(*) FROM sp)").fetchone()
+    s = state["settings"]
     meta = {
-        "snapshot": args.snapshot,
-        "source": src,
-        "filter": args.filter or None,
-        "h3_res": args.res,
-        "max_uncertainty_m": args.max_uncertainty,
-        "exclude_nc": args.exclude_nc,
-        "records": int(recs or 0),
-        "species": int(nsp),
-        "rows": int(rows),
+        "snapshot": s["snapshot"], "source": s["source"], "filter": s["filter"],
+        "h3_res": args.res, "max_uncertainty_m": s["max_uncertainty"], "exclude_nc": s["exclude_nc"],
+        "files": state["n_files"], "records": int(recs or 0), "species": int(nsp), "rows": int(rows),
         "built": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
-    con.close()
-    db_path.unlink(missing_ok=True)
     log(f"Done: {meta['records']:,} records, {meta['species']:,} species names, {meta['rows']:,} rows -> {out}")
+    log(f"The saved batches in {work}/batches can be deleted once you're happy with the result.")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--snapshot", required=True, help="GBIF snapshot date, e.g. 2026-12-01")
+    ap.add_argument("--source", help="Override the Parquet glob (default: the us-east-1 snapshot)")
+    ap.add_argument("--filter", default="", help="Extra SQL WHERE clause, e.g. \"kingdom = 'Plantae'\"")
+    ap.add_argument("--res", type=int, default=5, help="H3 resolution (default 5, about 250 km2)")
+    ap.add_argument("--max-uncertainty", type=float, default=50000, help="Drop records less precise than this (meters)")
+    ap.add_argument("--exclude-nc", action="store_true", help="Drop CC BY-NC records")
+    ap.add_argument("--work", type=Path, default=ROOT / "data" / "work" / "gbif_batches",
+                    help="Where batches and working files go (use the external drive)")
+    ap.add_argument("--out", type=Path, default=ROOT / "data" / "work" / "gbif", help="Final outputs for step 03")
+    ap.add_argument("--batch-files", type=int, default=250, help="Snapshot files per batch (default 250)")
+    ap.add_argument("--max-hours", type=float, help="Stop cleanly after the batch that passes this many hours")
+    ap.add_argument("--max-batches", type=int, help="Stop cleanly after this many batches")
+    ap.add_argument("--status", action="store_true", help="Show progress and exit")
+    ap.add_argument("--restart", action="store_true", help="Discard saved batches and start over")
+    ap.add_argument("--memory", help="DuckDB memory limit, e.g. 8GB (about half your RAM)")
+    ap.add_argument("--temp", help="Spill directory (default: <work>/tmp)")
+    ap.add_argument("--threads", type=int)
+    args = ap.parse_args()
+
+    src = args.source or f"s3://gbif-open-data-us-east-1/occurrence/{args.snapshot}/occurrence.parquet/*"
+    state = load_or_init_state(args, src)
+    total = len(state["batches"])
+    if args.status:
+        done = len(done_batches(args.work, total))
+        print(f"{done} of {total} batches done ({100 * done / total:.0f}%) in {args.work}")
+        return
+    if args.temp is None:
+        args.temp = str(args.work / "tmp")
+    if run_batches(args, state):
+        log("All batches done. Final step: merge, assign hexes, write outputs.")
+        finalize(args, state)
 
 
 if __name__ == "__main__":
