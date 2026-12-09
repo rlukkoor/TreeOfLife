@@ -168,7 +168,10 @@ const CONFIG = {
   R2_BASE: "https://pub-e3ecf9f1e1f644af92570d71148b733a.r2.dev/v1/",
   BASEMAP: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
   MAX_CELLS: 12000,  // coarsen the hex grid above this many cells
-  FOCUS_SHARE: 0.9,  // the map frames the hexes holding this share of records, ignoring outliers
+  FOCUS_SHARE: 0.95, // within the busiest region, frame the hexes holding this share of its records
+  REGION_RES: 1,     // hexes are grouped into regions on this coarse H3 grid (~600,000 km2 cells)
+  REGION_GAP: 1,     // coarse cells this many rings apart still count as one region
+  REGION_MIN_SHARE: 0.5, // if the busiest region has less than this share of records, show the whole globe
   DETAIL_BITS: 10,   // show descendants down to 1/2^10 of the focus clade's tips
   MAX_RINGS: 12,     // rings drawn outward from the focus
 };
@@ -464,13 +467,38 @@ async function fetchRange(f) {
   return { cells: rows.filter((r) => r.h !== null), res: occ.res, records: total.n, leaves: total.k };
 }
 
-// Where the records are concentrated: the fewest hexes holding FOCUS_SHARE of all records.
-// Longitudes are measured around the busiest hex so ranges across the date line stay compact.
+// Where the records are concentrated. Hexes are grouped into regions (coarse H3 cells that touch, so
+// oceans and other big gaps split them), and the region with the most records wins. Inside it, the
+// hexes holding FOCUS_SHARE of its records are framed. Longitudes are measured around the region's
+// busiest hex so ranges across the date line stay compact.
 function focusOf(cells) {
   if (!cells.length) return null;
-  const pts = cells.map((c) => { const [la, lo] = h3.cellToLatLng(c.h); return { la, lo, n: c.n }; })
+  const R = CONFIG.REGION_RES, coarse = new Map();
+  for (const c of cells) {
+    const p = h3.getResolution(c.h) > R ? h3.cellToParent(c.h, R) : c.h;
+    const e = coarse.get(p) || { n: 0, cells: [] };
+    e.n += c.n; e.cells.push(c);
+    coarse.set(p, e);
+  }
+  // connected regions of coarse cells (neighbours within REGION_GAP rings count as touching)
+  const seen = new Set();
+  let best = null;
+  for (const start of coarse.keys()) {
+    if (seen.has(start)) continue;
+    const region = { n: 0, cells: [] }, queue = [start];
+    seen.add(start);
+    while (queue.length) {
+      const k = queue.pop(), e = coarse.get(k);
+      region.n += e.n; region.cells.push(...e.cells);
+      for (const nb of h3.gridDisk(k, CONFIG.REGION_GAP)) {
+        if (!seen.has(nb) && coarse.has(nb)) { seen.add(nb); queue.push(nb); }
+      }
+    }
+    if (!best || region.n > best.n) best = region;
+  }
+  const pts = best.cells.map((c) => { const [la, lo] = h3.cellToLatLng(c.h); return { la, lo, n: c.n }; })
     .sort((a, b) => b.n - a.n);
-  const total = pts.reduce((t, p) => t + p.n, 0), lon0 = pts[0].lo;
+  const lon0 = pts[0].lo;
   const unwrap = (lo) => lon0 + ((((lo - lon0 + 540) % 360) + 360) % 360) - 180;
   let acc = 0, w = Infinity, e = -Infinity, s = 90, n = -90, sw = 0, sla = 0, slo = 0;
   for (const p of pts) {
@@ -478,10 +506,13 @@ function focusOf(cells) {
     w = Math.min(w, lo); e = Math.max(e, lo); s = Math.min(s, p.la); n = Math.max(n, p.la);
     sw += p.n; sla += p.la * p.n; slo += lo * p.n;
     acc += p.n;
-    if (acc >= total * CONFIG.FOCUS_SHARE) break;
+    if (acc >= best.n * CONFIG.FOCUS_SHARE) break;
   }
   const wrap = (lo) => ((((lo + 180) % 360) + 360) % 360) - 180;
-  return { w, e, s, n, lonSpan: e - w, latSpan: n - s, center: [wrap(slo / sw), sla / sw] };
+  const total = cells.reduce((t, c) => t + c.n, 0);
+  // Several big regions with no clear winner: show the globe, turned toward the busiest one
+  const wide = best.n < total * CONFIG.REGION_MIN_SHARE;
+  return { w, e, s, n, lonSpan: wide ? 360 : e - w, latSpan: n - s, center: [wrap(slo / sw), sla / sw] };
 }
 
 function toGeoJSON(cells, res) {
