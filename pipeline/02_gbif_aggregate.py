@@ -24,6 +24,7 @@ Quick test (one class):
 
 Other useful flags:
   --max-hours 8      stop cleanly after the batch that passes 8 hours
+  --batch-mb 500     smaller batches if one runs out of memory (needs --restart)
   --status           show progress and exit
   --restart          throw away saved batches and start over
 
@@ -31,7 +32,11 @@ GBIF now classifies against Catalogue of Life, and specieskey is a string id, so
 keeps the species *name* and the crosswalk to Open Tree (03_ranges.py) matches on names.
 """
 import argparse
+import glob as globmod
 import json
+import os
+import xml.etree.ElementTree as ET
+from urllib.parse import quote
 import shutil
 import time
 from datetime import datetime, timezone
@@ -47,7 +52,7 @@ BAD_ISSUES = [
 ]
 NEEDED = {"species", "kingdom", "decimallatitude", "decimallongitude", "year", "datasetkey",
           "occurrencestatus", "basisofrecord", "coordinateuncertaintyinmeters", "issue", "license"}
-SETTINGS_KEYS = ("snapshot", "source", "filter", "max_uncertainty", "exclude_nc", "batch_files", "buckets", "res")
+SETTINGS_KEYS = ("snapshot", "source", "filter", "max_uncertainty", "exclude_nc", "batch_mb", "buckets", "res")
 SID_STRIDE = 10_000_000  # species ids are bucket * SID_STRIDE + n, unique without a global pass
 
 
@@ -73,7 +78,7 @@ def register_python_h3(con):
     con.create_function("h3_latlng_to_cell", cells, ["DOUBLE", "DOUBLE", "INTEGER"], "UBIGINT", type="arrow")
 
 
-def connect(db_path, memory, temp, threads, need_h3=False):
+def connect(db_path, memory, temp, threads, need_h3=False, max_temp=None):
     con = duckdb.connect(str(db_path) if db_path else ":memory:")
     con.execute("INSTALL httpfs; LOAD httpfs;")
     con.execute("SET s3_region = 'us-east-1';")
@@ -84,6 +89,8 @@ def connect(db_path, memory, temp, threads, need_h3=False):
     if temp:
         Path(temp).mkdir(parents=True, exist_ok=True)
         con.execute(f"SET temp_directory = '{temp}';")
+    if max_temp:
+        con.execute(f"SET max_temp_directory_size = '{max_temp}';")
     if threads:
         con.execute(f"SET threads = {int(threads)};")
     if need_h3:
@@ -94,6 +101,52 @@ def connect(db_path, memory, temp, threads, need_h3=False):
             log(f"h3 extension unavailable ({str(e).splitlines()[0][:80]}...), using the Python h3 library instead")
             register_python_h3(con)
     return con
+
+
+S3NS = {"s": "http://s3.amazonaws.com/doc/2006-03-01/"}
+
+
+def parse_s3_listing(xml_text, bucket):
+    root = ET.fromstring(xml_text)
+    files = [(f"s3://{bucket}/{c.findtext('s:Key', namespaces=S3NS)}", int(c.findtext("s:Size", namespaces=S3NS)))
+             for c in root.findall("s:Contents", S3NS)]
+    token = root.findtext("s:NextContinuationToken", namespaces=S3NS) \
+        if root.findtext("s:IsTruncated", namespaces=S3NS) == "true" else None
+    return [f for f in files if not f[0].endswith("/") and f[1] > 0], token
+
+
+def list_files_with_sizes(con, src):
+    """(path, bytes) for every file, so batches can be sized by data volume, not file count."""
+    if not src.startswith("s3://"):
+        return sorted((f, os.path.getsize(f)) for f in globmod.glob(src))
+    bucket, _, prefix = src[5:].partition("/")
+    prefix = prefix.rstrip("*")
+    base = f"https://{bucket}.s3.amazonaws.com/?list-type=2&prefix={quote(prefix)}"
+    out, token = [], None
+    while True:  # DuckDB fetches the listing, which avoids Python SSL certificate issues on macOS
+        url = base + (f"&continuation-token={quote(token, safe='')}" if token else "")
+        try:
+            text = con.execute(f"SELECT content FROM read_text('{url}')").fetchone()[0]
+        except duckdb.Error:
+            import urllib.request
+            text = urllib.request.urlopen(url, timeout=120).read().decode()
+        files, token = parse_s3_listing(text, bucket)
+        out += files
+        if not token:
+            return sorted(out)
+
+
+def make_batches(files, batch_bytes):
+    batches, cur, size = [], [], 0
+    for f, b in files:
+        if cur and size + b > batch_bytes:
+            batches.append(cur)
+            cur, size = [], 0
+        cur.append(f)
+        size += b
+    if cur:
+        batches.append(cur)
+    return batches
 
 
 def batch_sql(files, args):
@@ -148,7 +201,7 @@ def load_or_init_state(args, src):
     state_path = work / "state.json"
     settings = {
         "snapshot": args.snapshot, "source": src, "filter": args.filter or None,
-        "max_uncertainty": args.max_uncertainty, "exclude_nc": args.exclude_nc, "batch_files": args.batch_files,
+        "max_uncertainty": args.max_uncertainty, "exclude_nc": args.exclude_nc, "batch_mb": args.batch_mb,
         "buckets": args.buckets, "res": args.res,
     }
     if args.restart and work.exists():
@@ -167,7 +220,8 @@ def load_or_init_state(args, src):
         raise SystemExit(f"No run found in {work}.")
     log(f"Listing files in {src}")
     con = connect(None, None, None, None)
-    files = [r[0] for r in con.execute(f"SELECT file FROM glob('{src}') ORDER BY file").fetchall()]
+    sized = list_files_with_sizes(con, src)
+    files = [f for f, _ in sized]
     if not files:
         raise SystemExit(f"No files match {src}")
     cols = {r[0].lower() for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet('{files[0]}')").fetchall()}
@@ -176,13 +230,14 @@ def load_or_init_state(args, src):
         raise SystemExit(f"Snapshot is missing columns {sorted(missing)}. GBIF may have renamed fields; "
                          f"run pipeline/gbif_probe.py --snapshot {args.snapshot} to inspect.")
     con.close()
-    n = args.batch_files
-    batches = [files[i:i + n] for i in range(0, len(files), n)]
+    batches = make_batches(sized, int(args.batch_mb * 1_000_000))
+    total_gb = sum(b for _, b in sized) / 1e9
     state = {"settings": settings, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-             "n_files": len(files), "batches": batches}
+             "n_files": len(files), "total_gb": round(total_gb, 2), "batches": batches}
     work.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state))
-    log(f"New run: {len(files):,} files in {len(batches)} batches of up to {n}, saved to {work}")
+    log(f"New run: {len(files):,} files ({total_gb:.0f} GB) in {len(batches)} batches of about {args.batch_mb:.0f} MB, "
+        f"saved to {work}")
     return state
 
 
@@ -205,7 +260,7 @@ def run_batches(args, state):
         return True
     log(f"{len(batches) - len(todo)} of {len(batches)} batches already done, {len(todo)} to go. "
         f"Press Ctrl+C any time to pause; rerun the same command to resume.")
-    con = connect(None, args.memory, args.temp, args.threads, need_h3=True)
+    con = connect(None, args.memory, args.temp, args.threads, need_h3=True, max_temp=args.max_temp)
     started, times, ran = time.time(), [], 0
     try:
         for i in todo:
@@ -260,7 +315,7 @@ def finalize(args, state):
         (out / sub).mkdir(parents=True, exist_ok=True)
     for old in ("species.parquet", "occ_species.parquet"):  # single-file layout from older runs
         (out / old).unlink(missing_ok=True)
-    con = connect(None, args.memory, args.temp, args.threads)
+    con = connect(None, args.memory, args.temp, args.threads, max_temp=args.max_temp)
     con.execute("SET enable_progress_bar = false;")
     totals = {"rows": 0, "records": 0, "species": 0}
     try:
@@ -336,14 +391,15 @@ def main():
     ap.add_argument("--work", type=Path, default=ROOT / "data" / "work" / "gbif_batches",
                     help="Where batches and working files go (use the external drive)")
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "work" / "gbif", help="Final outputs for step 03")
-    ap.add_argument("--batch-files", type=int, default=250, help="Snapshot files per batch (default 250)")
+    ap.add_argument("--batch-mb", type=float, default=1000, help="Snapshot data per batch in MB (default 1000)")
     ap.add_argument("--buckets", type=int, default=32, help="Species groups the output is split into (default 32)")
     ap.add_argument("--max-hours", type=float, help="Stop cleanly after the batch that passes this many hours")
     ap.add_argument("--max-batches", type=int, help="Stop cleanly after this many batches")
     ap.add_argument("--status", action="store_true", help="Show progress and exit")
     ap.add_argument("--restart", action="store_true", help="Discard saved batches and start over")
     ap.add_argument("--memory", help="DuckDB memory limit, e.g. 8GB (about half your RAM)")
-    ap.add_argument("--temp", help="Spill directory (default: data/work/duckdb_tmp on the internal disk)")
+    ap.add_argument("--temp", help="Spill directory (default: <work>/tmp)")
+    ap.add_argument("--max-temp", default="3.5GiB", help="Cap on spill space (default 3.5GiB, safe for FAT32 drives)")
     ap.add_argument("--threads", type=int)
     args = ap.parse_args()
 
@@ -355,7 +411,7 @@ def main():
         print(f"{done} of {total} batches done ({100 * done / total:.0f}%) in {args.work}")
         return
     if args.temp is None:
-        args.temp = str(ROOT / "data" / "work" / "duckdb_tmp")
+        args.temp = str(args.work / "tmp")
     if run_batches(args, state):
         log("All batches done. Final step: merge, assign hexes, write outputs.")
         finalize(args, state)

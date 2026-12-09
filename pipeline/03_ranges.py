@@ -80,6 +80,9 @@ def main():
 
     con = duckdb.connect()
     con.execute("SET preserve_insertion_order = false;")
+    tmp_dir = ROOT / "data" / "work" / "duckdb_tmp"   # inside data/, which git ignores
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    con.execute(f"SET temp_directory = '{tmp_dir}';")
     if args.memory:
         con.execute(f"SET memory_limit = '{args.memory}';")
 
@@ -214,23 +217,56 @@ def main():
     rows_in = csum_rows[b] - csum_rows[a]
     big = rows_in > args.row_limit
     log(f"Rolling up {int(big.sum()):,} big clades to H3 res {args.rollup_res}")
-    con.register("big", pa.table({
-        "pre": pa.array(pre_all[big].astype(np.int32)),
-        "lo": pa.array(tip_lo_all[big].astype(np.int32)),
-        "hi": pa.array((tip_lo_all + n_tips_all)[big].astype(np.int32)),
-    }))
+    # Big clades nest inside each other, often dozens deep. Joining every leaf to every big ancestor
+    # explodes, so instead: count each leaf once toward its smallest big clade, then pass totals up
+    # the big-clade tree one level at a time, deepest first.
+    bidx = np.nonzero(big)[0]                      # rows are in preorder, so ancestors come first
+    b_lo = tip_lo_all[bidx]
+    b_hi = b_lo + n_tips_all[bidx]
+    nb = len(bidx)
+    parent_b = np.full(nb, -1, dtype=np.int32)
+    bdepth = np.zeros(nb, dtype=np.int32)
+    stack = []
+    for j in range(nb):
+        while stack and not (b_lo[stack[-1]] <= b_lo[j] and b_hi[j] <= b_hi[stack[-1]]):
+            stack.pop()
+        if stack:
+            parent_b[j], bdepth[j] = stack[-1], len(stack)
+        stack.append(j)
+    owner = np.full(int((tip_lo_all + n_tips_all).max()) + 1, -1, dtype=np.int32)
+    for j in range(nb):                            # deeper clades overwrite their ancestors
+        owner[b_lo[j]:b_hi[j]] = j
+    leaf_owner = owner[leaf_ids]
+    keep = leaf_owner >= 0
+    con.register("own", pa.table({"leaf": pa.array(leaf_ids[keep].astype(np.int32)),
+                                  "b": pa.array(leaf_owner[keep])}))
+    con.register("bigs", pa.table({"b": pa.array(np.arange(nb, dtype=np.int32)),
+                                   "pre": pa.array(pre_all[bidx].astype(np.int32)),
+                                   "parent_b": pa.array(parent_b),
+                                   "bdepth": pa.array(bdepth)}))
     con.execute(f"""
-        CREATE TABLE leafr AS
-        SELECT leaf, {h3_parent_sql('h3', args.rollup_res)} AS h3, sum(n)::BIGINT AS n
-        FROM leafocc GROUP BY ALL ORDER BY leaf
+        CREATE TABLE acc AS
+        SELECT o.b, {h3_parent_sql('l.h3', args.rollup_res)} AS h3, sum(l.n)::BIGINT AS n
+        FROM leafocc l JOIN own o USING (leaf) GROUP BY ALL
     """)
+    max_depth = int(bdepth.max()) if nb else 0
+    for d in range(max_depth, 0, -1):
+        con.execute(f"""
+            INSERT INTO acc
+            SELECT g.parent_b AS b, a.h3, sum(a.n)::BIGINT AS n
+            FROM acc a JOIN bigs g USING (b) WHERE g.bdepth = {d}
+            GROUP BY ALL
+        """)
+        if d % 10 == 0:
+            log(f"  {max_depth - d + 1}/{max_depth} levels passed up")
     con.execute(f"""
         COPY (
-          SELECT b.pre, l.h3, sum(l.n)::BIGINT AS n
-          FROM big b JOIN leafr l ON l.leaf >= b.lo AND l.leaf < b.hi
-          GROUP BY ALL ORDER BY b.pre, n DESC
+          SELECT g.pre, a.h3, sum(a.n)::BIGINT AS n
+          FROM acc a JOIN bigs g USING (b)
+          GROUP BY ALL ORDER BY g.pre, n DESC
         ) TO '{occ_dir / f"clade_r{args.rollup_res}.parquet"}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 16384)
     """)
+    con.execute("DROP TABLE acc")
     stats = pa.table({
         "pre": pa.array(pre_all[big].astype(np.int32)),
         "n_records": pa.array((csum_recs[b] - csum_recs[a])[big].astype(np.int64)),

@@ -4,6 +4,10 @@ data/
 *.tgz
 *.tre
 
+# DuckDB spill files
+.tmp/
+*.tmp
+
 # Python
 .venv/
 __pycache__/
