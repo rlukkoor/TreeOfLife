@@ -6,6 +6,9 @@
 <title>Tree of Life Explorer</title>
 <meta name="description" content="Explore all 2.3 million tips of the Open Tree of Life, from bacteria to blue whales.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='46' fill='%23142019'/><path d='M50 86V52M50 52L30 30M50 52L70 28M30 30L20 16M30 30L38 14M70 28L62 12M70 28L84 18' stroke='%237fd6a0' stroke-width='7' stroke-linecap='round' fill='none'/></svg>">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/h3-js@4.5.0/dist/h3-js.umd.js"></script>
 <style>
   :root {
     --bg: #0d1310;
@@ -48,7 +51,7 @@
   .crumbs a.cur { color: var(--accent); opacity: 1; font-weight: 600; }
   .crumbs .sep { margin: 0 7px; opacity: .45; }
 
-  main { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
+  main { display: grid; grid-template-columns: 1fr clamp(380px, 36vw, 580px); min-height: 0; }
   .stage { position: relative; min-height: 0; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: pointer; }
   .tip { position: absolute; pointer-events: none; background: rgba(10,15,12,.94); border: 1px solid var(--line);
@@ -66,7 +69,23 @@
   .overlay h2 { color: var(--text); font-size: 18px; margin: 0 0 8px; }
   .overlay code { background: var(--panel2); padding: 2px 6px; border-radius: 5px; color: var(--accent2); }
 
-  aside { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 18px; }
+  aside { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
+  #info { padding: 16px 18px 18px; }
+  .mapwrap { position: relative; flex: 0 0 auto; border-bottom: 1px solid var(--line); }
+  #map { height: 44vh; min-height: 260px; background: #0a0f0c; }
+  .rangebar { display: flex; align-items: center; gap: 12px; padding: 8px 14px; font-size: 12.5px; color: var(--muted); flex-wrap: wrap; }
+  .rangebar b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .legend { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 11.5px; }
+  .legend i { display: inline-block; width: 90px; height: 8px; border-radius: 4px;
+    background: linear-gradient(90deg, #1d4f6e, #2f9e8f, #9be07a, #f6e58d, #ffffff); }
+  .maptitle { position: absolute; top: 10px; left: 12px; z-index: 2; font-size: 12px; letter-spacing: .5px; text-transform: uppercase;
+    color: var(--muted); background: rgba(13,19,16,.78); padding: 4px 9px; border-radius: 6px; pointer-events: none; }
+  .mapbusy { position: absolute; top: 10px; right: 12px; z-index: 2; font-size: 12px; color: var(--accent);
+    background: rgba(13,19,16,.78); padding: 4px 9px; border-radius: 6px; display: none; }
+  .mapbusy.on { display: block; }
+  .maplibregl-popup-content { background: #0f1612; color: var(--text); border: 1px solid var(--line); padding: 6px 9px; font-size: 12.5px; }
+  .maplibregl-popup-tip { display: none; }
+  .maplibregl-ctrl-attrib { font-size: 10px; }
   aside h2 { margin: 0 0 4px; font-size: 21px; line-height: 1.25; word-break: break-word; }
   aside h2 i { font-weight: 600; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 14px; }
@@ -96,6 +115,7 @@
 
   @media (max-width: 860px) {
     main { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
+    #map { height: 50vh; }
     aside { border-left: 0; border-top: 1px solid var(--line); }
     .brand small { display: none; }
   }
@@ -122,11 +142,19 @@
       <div class="busy" id="busy"></div>
       <div class="overlay" id="overlay"><div class="box"><h2>Loading the tree of life</h2><div id="overlayMsg">Starting DuckDB…</div></div></div>
     </div>
-    <aside id="info"></aside>
+    <aside>
+      <div class="mapwrap">
+        <div id="map"></div>
+        <div class="maptitle">Where it has been recorded</div>
+        <div class="mapbusy" id="mapbusy">Loading range…</div>
+        <div class="rangebar" id="rangebar">Range data loading…</div>
+      </div>
+      <div id="info"></div>
+    </aside>
   </main>
   <footer>
     <span class="grow" id="status"></span>
-    <span>Data: <a href="https://tree.opentreeoflife.org" target="_blank" rel="noopener">Open Tree of Life</a> (CC0)</span>
+    <span>Data: <a href="https://tree.opentreeoflife.org" target="_blank" rel="noopener">Open Tree of Life</a> (CC0)<span id="gbifCredit"></span></span>
     <a href="https://github.com/rlukkoor/tree-of-life-explorer" target="_blank" rel="noopener">GitHub</a>
   </footer>
 </div>
@@ -138,6 +166,8 @@ import * as duckdb from "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0
 const CONFIG = {
   // Public R2 URL of the data version, ending in a slash. Fill in after creating the bucket.
   R2_BASE: "https://pub-e3ecf9f1e1f644af92570d71148b733a.r2.dev/v1/",
+  BASEMAP: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+  MAX_CELLS: 12000,  // coarsen the hex grid above this many cells
   DETAIL_BITS: 10,   // show descendants down to 1/2^10 of the focus clade's tips
   MAX_RINGS: 12,     // rings drawn outward from the focus
 };
@@ -209,6 +239,7 @@ async function navigate(pre, band, push = true) {
     if (seq !== navSeq) return;
     focus = f; path = p; viewNodes = nodes; hover = null; tipEl.style.display = "none";
     layout(); draw(); renderCrumbs(); renderInfo();
+    loadRange(f, seq);
     const h = `#id=${encodeURIComponent(f.node_id)}`;
     if (location.hash !== h) (push ? history.pushState : history.replaceState).call(history, null, "", h);
     document.title = `${label(f)} · Tree of Life Explorer`;
@@ -371,6 +402,119 @@ cv.addEventListener("click", (ev) => {
 });
 new ResizeObserver(() => { if (focus) { layout(); draw(); } }).observe(stage);
 
+// ------------------------------------------------------------------ range map
+const EMPTY = { type: "FeatureCollection", features: [] };
+const HEX_KM2 = { 2: "86,700", 3: "12,400", 4: "1,770", 5: "253" };
+let map, mapReady, popup;
+function initMap() {
+  map = new maplibregl.Map({
+    container: "map", style: CONFIG.BASEMAP, center: [12, 18], zoom: 1,
+    attributionControl: { compact: true }, dragRotate: false,
+  });
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+  popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 8 });
+  // If the basemap can't load, fall back to a plain background so the hexes still draw
+  map.once("error", () => {
+    if (!map.isStyleLoaded()) map.setStyle({ version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": "#0a0f0c" } }] });
+  });
+  mapReady = new Promise((resolve) => {
+    map.on("load", () => {
+      try { map.setProjection({ type: "globe" }); } catch (e) { /* flat map fallback */ }
+      map.addSource("range", { type: "geojson", data: EMPTY });
+      map.addLayer({
+        id: "range-fill", type: "fill", source: "range",
+        paint: {
+          "fill-color": ["interpolate", ["linear"], ["get", "t"],
+            0, "#1d4f6e", 0.3, "#2f9e8f", 0.6, "#9be07a", 0.85, "#f6e58d", 1, "#ffffff"],
+          "fill-opacity": 0.82,
+        },
+      });
+      map.on("mousemove", "range-fill", (e) => {
+        const p = e.features[0].properties;
+        popup.setLngLat(e.lngLat).setHTML(`<b>${fmt(p.n)}</b> record${p.n === 1 ? "" : "s"}`).addTo(map);
+        map.getCanvas().style.cursor = "crosshair";
+      });
+      map.on("mouseleave", "range-fill", () => { popup.remove(); map.getCanvas().style.cursor = ""; });
+      resolve();
+    });
+  });
+  new ResizeObserver(() => map.resize()).observe($("map"));
+}
+
+function partsFor(lo, hi) {
+  return manifest.occ.parts.filter(([a, b]) => a < hi && b > lo).map(([, , file]) => `'${DATA}${file}'`);
+}
+
+async function fetchRange(f) {
+  const occ = manifest.occ;
+  const st = await q(`SELECT n_records::DOUBLE AS n_records, n_leaves FROM read_parquet('${DATA}${occ.stats}') WHERE pre = ${f.pre}`);
+  if (st.length) {
+    const cells = await q(`SELECT lower(hex(h3)) AS h, n::DOUBLE AS n FROM read_parquet('${DATA}${occ.rollup}') WHERE pre = ${f.pre}`);
+    return { cells, res: occ.rollup_res, records: st[0].n_records, leaves: st[0].n_leaves };
+  }
+  const lo = f.tip_lo, hi = f.tip_lo + f.n_tips, files = partsFor(lo, hi);
+  if (!files.length) return { cells: [], res: occ.res, records: 0, leaves: 0 };
+  const rows = await q(`
+    WITH r AS (SELECT leaf, h3, n FROM read_parquet([${files.join(",")}]) WHERE leaf >= ${lo} AND leaf < ${hi})
+    SELECT lower(hex(h3)) AS h, sum(n)::DOUBLE AS n, 0 AS k FROM r GROUP BY h3
+    UNION ALL
+    SELECT NULL AS h, coalesce(sum(n), 0)::DOUBLE AS n, count(DISTINCT leaf)::INTEGER AS k FROM r`);
+  const total = rows.find((r) => r.h === null) || { n: 0, k: 0 };
+  return { cells: rows.filter((r) => r.h !== null), res: occ.res, records: total.n, leaves: total.k };
+}
+
+function toGeoJSON(cells, res) {
+  let list = cells;
+  // Pick a hex size that stays visible for how spread out the records are
+  let w0 = 180, e0 = -180, s0 = 90, n0 = -90;
+  for (const c of list) { const [la, lo] = h3.cellToLatLng(c.h); w0 = Math.min(w0, lo); e0 = Math.max(e0, lo); s0 = Math.min(s0, la); n0 = Math.max(n0, la); }
+  const span = Math.max(e0 - w0, (n0 - s0) * 1.6);
+  const target = span > 120 ? 3 : span > 35 ? 4 : 5;
+  while ((list.length > CONFIG.MAX_CELLS || res > target) && res > 0) {
+    res--;
+    const agg = new Map();
+    for (const c of list) { const p = h3.cellToParent(c.h, res); agg.set(p, (agg.get(p) || 0) + c.n); }
+    list = [...agg].map(([h, n]) => ({ h, n }));
+  }
+  const max = list.reduce((m, c) => Math.max(m, c.n), 1), lmax = Math.log(max + 1);
+  let w = 180, e = -180, s = 90, nn = -90;
+  const features = list.map((c) => {
+    let ring = h3.cellToBoundary(c.h, true);
+    const lngs = ring.map((p) => p[0]);
+    if (Math.max(...lngs) - Math.min(...lngs) > 180) ring = ring.map(([x, y]) => [x < 0 ? x + 360 : x, y]);
+    for (const [x, y] of ring) { const xx = x > 180 ? x - 360 : x; w = Math.min(w, xx); e = Math.max(e, xx); s = Math.min(s, y); nn = Math.max(nn, y); }
+    return { type: "Feature", properties: { n: c.n, t: lmax ? Math.log(c.n + 1) / lmax : 0 },
+             geometry: { type: "Polygon", coordinates: [ring] } };
+  });
+  return { fc: { type: "FeatureCollection", features }, res, count: list.length, bounds: [[w, s], [e, nn]] };
+}
+
+async function loadRange(f, seq) {
+  const bar = $("rangebar");
+  if (!manifest.occ) { bar.textContent = "Range data hasn't been built yet (pipeline steps 02 and 03)."; return; }
+  $("mapbusy").classList.add("on");
+  try {
+    const [r] = await Promise.all([fetchRange(f), mapReady]);
+    if (seq !== navSeq) return;
+    const g = toGeoJSON(r.cells, r.res);
+    map.getSource("range").setData(g.fc);
+    const [[w, s], [e, n]] = g.bounds;
+    if (g.count && e - w < 150 && n - s < 90) map.fitBounds(g.bounds, { padding: 30, maxZoom: 4.5, duration: 900 });
+    else map.easeTo({ center: [12, 18], zoom: 1, duration: 900 });
+    bar.innerHTML = g.count
+      ? `<span><b>${fmt(Math.round(r.records))}</b> records</span>
+         <span><b>${fmt(r.leaves)}</b> of ${fmt(f.n_tips)} tips</span>
+         <span>${fmt(g.count)} hexes of ~${HEX_KM2[g.res] || "?"} km²</span>
+         <span class="legend">fewer <i></i> more</span>`
+      : `No georeferenced GBIF records matched to this clade${manifest.occ.filter ? " in the current build (" + esc(manifest.occ.filter) + ")" : ""}.`;
+  } catch (e) {
+    console.error(e);
+    if (seq === navSeq) bar.textContent = `Couldn't load the range: ${e.message}`;
+  } finally {
+    if (seq === navSeq) $("mapbusy").classList.remove("on");
+  }
+}
+
 // ------------------------------------------------------------------ side panels
 function renderCrumbs() {
   let items = path.filter((d, i) => i === 0 || i === path.length - 1 || d.name);
@@ -426,9 +570,9 @@ function renderInfo() {
     html += `<a href="https://www.gbif.org/species/search?q=${encodeURIComponent(f.name)}" target="_blank" rel="noopener">GBIF</a>`;
     html += `<a href="https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(f.name)}" target="_blank" rel="noopener">Wikipedia</a>`;
   }
-  html += `</div><div class="soon"><b>Range map</b><br>Where this clade has been recorded, from GBIF occurrences. Coming in Phase 2.</div>`;
+  html += `</div>`;
   $("info").innerHTML = html;
-  $("info").scrollTop = 0;
+  $("info").parentElement.scrollTop = 0;
 }
 $("info").addEventListener("click", (ev) => {
   const k = ev.target.closest(".k[data-pre]");
@@ -487,6 +631,11 @@ document.addEventListener("keydown", (ev) => {
     if (!r.ok) throw new Error(`manifest.json returned ${r.status}`);
     manifest = await r.json();
     $("subtitle").textContent = `Open Tree synthesis ${manifest.sources.opentree_synthesis} · ${fmt(manifest.n_tips)} tips`;
+    if (manifest.occ) {
+      const o = manifest.occ;
+      $("gbifCredit").innerHTML = ` · <a href="${o.doi ? "https://doi.org/" + esc(o.doi) : "https://www.gbif.org"}" target="_blank" rel="noopener">GBIF.org</a> occurrences (${esc(o.snapshot)})`;
+    }
+    initMap();
     $("overlayMsg").textContent = "Starting DuckDB…";
     await initDB();
     $("overlayMsg").textContent = "Reading the tree…";

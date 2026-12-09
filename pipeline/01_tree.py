@@ -300,7 +300,18 @@ def main():
         "bands": bands_meta,
         "search": {"split": split, "min_chars": 2},
     }
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    # Keep Phase 2 range data if the tree it was built against hasn't changed
+    old_path = out / "manifest.json"
+    if old_path.exists():
+        try:
+            old = json.loads(old_path.read_text())
+            if old.get("occ") and old.get("sources") == manifest["sources"] and old.get("n_tips") == total_tips:
+                manifest["occ"] = old["occ"]
+            elif old.get("occ"):
+                log("Tree changed, so the old range data no longer lines up. Rerun 03_ranges.py.")
+        except ValueError:
+            pass
+    old_path.write_text(json.dumps(manifest, indent=2))
     log(f"Done. Output in {out}")
 
 

@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tree-of-life-explorer",
+  "compatibility_date": "2026-12-07",
+  "assets": {
+    "directory": "site"
+  },
+  "workers_dev": true,
+  "preview_urls": true,
+  "observability": {
+    "enabled": true
+  }
+}
