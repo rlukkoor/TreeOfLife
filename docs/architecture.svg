@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" viewBox="0 0 1240 900" width="1240" height="900" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#57606a"/></marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#1757ac"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#1a7f37"/></marker>
+    <style>
+      .box { fill: #fff; stroke: #d0d7de; stroke-width: 1.2 }
+      .t { font-size: 15px; font-weight: 650; fill: #1f2328 }
+      .s { font-size: 12.5px; fill: #57606a }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; fill: #1f2328; white-space: pre }
+      .h { font-size: 12px; font-weight: 700; letter-spacing: .08em; fill: #8c959f }
+      .lane { font-size: 13px; font-weight: 700 }
+      .ln { stroke: #57606a; stroke-width: 1.6; fill: none; marker-end: url(#a) }
+      .lb { font-size: 11.5px; fill: #57606a }
+    </style>
+  </defs>
+  <rect width="1240" height="900" rx="14" fill="#ffffff"/>
+
+  <!-- column headers -->
+  <text class="h" x="40" y="42">SOURCES</text>
+  <text class="h" x="320" y="42">BUILD (YOUR MAC)</text>
+  <text class="h" x="640" y="42">CLOUDFLARE</text>
+  <text class="h" x="970" y="42">IN THE BROWSER</text>
+  <line x1="40" y1="52" x2="1200" y2="52" stroke="#eaeef2"/>
+
+  <!-- lane labels -->
+  <rect x="40" y="66" width="128" height="24" rx="12" fill="#e8f0fb"/>
+  <text class="lane" x="54" y="83" fill="#1757ac">The tree</text>
+  <rect x="40" y="436" width="168" height="24" rx="12" fill="#e6f4ea"/>
+  <text class="lane" x="54" y="453" fill="#1a7f37">Where life is found</text>
+
+  <!-- ===== tree lane ===== -->
+  <rect class="box" x="40" y="104" width="230" height="150" rx="10"/>
+  <text class="t" x="56" y="130">Open Tree of Life</text>
+  <text class="s" x="56" y="154">Synthesis 16.1: one tree of</text>
+  <text class="s" x="56" y="171">2.39 million tips and</text>
+  <text class="s" x="56" y="188">2.73 million nodes</text>
+  <text class="s" x="56" y="212">Plus the OTT 3.7.3 taxonomy:</text>
+  <text class="s" x="56" y="229">names, ranks and synonyms</text>
+
+  <rect class="box" x="320" y="104" width="260" height="176" rx="10"/>
+  <text class="t" x="336" y="130">pipeline/01_tree.py</text>
+  <text class="s" x="336" y="150">Numbers every node in preorder</text>
+  <text class="m" x="336" y="176">tree/band_00 … band_21</text>
+  <text class="m" x="336" y="194">tree/ids.parquet</text>
+  <text class="m" x="336" y="212">search/*.json</text>
+  <text class="m" x="336" y="230">manifest.json</text>
+  <text class="s" x="336" y="256">Every clade is one range of ids;</text>
+  <text class="s" x="336" y="273">bands group nodes by size</text>
+
+  <rect class="box" x="320" y="300" width="260" height="96" rx="10"/>
+  <text class="t" x="336" y="326">GitHub: rlukkoor/TreeOfLife</text>
+  <text class="s" x="336" y="347">Code and docs, no data.</text>
+  <text class="s" x="336" y="364">Every push to main triggers a</text>
+  <text class="s" x="336" y="381">Workers Build</text>
+
+  <rect class="box" x="640" y="104" width="270" height="176" rx="10" stroke="#f38020" stroke-width="1.6"/>
+  <text class="t" x="656" y="130">R2 bucket: tree-of-life</text>
+  <text class="m" x="656" y="156">v1/</text>
+  <text class="m" x="656" y="174">  manifest.json</text>
+  <text class="m" x="656" y="192">  tree/     bands, id index</text>
+  <text class="m" x="656" y="210">  search/   name shards</text>
+  <text class="m" x="656" y="228">  occ/      ranges (below)</text>
+  <text class="s" x="656" y="254">Public r2.dev URL, CORS exposes</text>
+  <text class="s" x="656" y="271">Content-Range</text>
+
+  <rect class="box" x="640" y="300" width="270" height="96" rx="10" stroke="#f38020" stroke-width="1.6"/>
+  <text class="t" x="656" y="326">Worker: tree-of-life-explorer</text>
+  <text class="m" x="656" y="350">site/index.html</text>
+  <text class="s" x="656" y="372">Static assets. No server code.</text>
+
+  <rect class="box" x="970" y="104" width="230" height="520" rx="10" stroke="#1757ac" stroke-width="1.8"/>
+  <text class="t" x="986" y="130">Tree of Life Explorer</text>
+  <text class="s" x="986" y="149" fill="#1757ac">tree-of-life-explorer.</text>
+  <text class="s" x="986" y="165" fill="#1757ac">lunar-lab.workers.dev</text>
+  <text class="s" x="986" y="192">DuckDB WASM runs SQL on the</text>
+  <text class="s" x="986" y="209">Parquet files over HTTP range</text>
+  <text class="s" x="986" y="226">requests, fetching only the row</text>
+  <text class="s" x="986" y="243">groups a view needs.</text>
+  <text class="t" x="986" y="280" style="font-size:13.5px">Sunburst</text>
+  <text class="s" x="986" y="300">Asks only the bands big enough</text>
+  <text class="s" x="986" y="317">to see inside the chosen clade,</text>
+  <text class="s" x="986" y="334">a few thousand nodes at a time</text>
+  <text class="t" x="986" y="371" style="font-size:13.5px">Search</text>
+  <text class="s" x="986" y="391">2.3 million names, one small</text>
+  <text class="s" x="986" y="408">shard per first letters</text>
+  <text class="t" x="986" y="445" style="font-size:13.5px">Range map</text>
+  <text class="s" x="986" y="465">MapLibre globe, h3-js hexes.</text>
+  <text class="s" x="986" y="482">Small clades sum their tips</text>
+  <text class="s" x="986" y="499">live; big ones read a rollup.</text>
+  <text class="s" x="986" y="516">Frames the busiest region.</text>
+  <text class="s" x="986" y="553">Deep links for any node:</text>
+  <text class="m" x="986" y="573">#id=ott563159</text>
+
+  <!-- tree arrows -->
+  <path class="ln" d="M270,180 H314"/>
+  <path class="ln" d="M580,192 H634"/>
+  <text class="lb" x="587" y="184">rclone</text>
+  <path class="ln" d="M580,348 H634"/>
+  <text class="lb" x="590" y="340">build</text>
+  <path class="ln" d="M910,192 H964" stroke="#1757ac" marker-end="url(#ab)"/>
+  <text class="lb" x="914" y="182">range</text>
+  <text class="lb" x="914" y="210">requests</text>
+  <path class="ln" d="M910,348 H964"/>
+  <text class="lb" x="918" y="340">serves</text>
+
+  <!-- ===== ranges lane ===== -->
+  <rect class="box" x="40" y="474" width="230" height="150" rx="10"/>
+  <text class="t" x="56" y="500">GBIF occurrences</text>
+  <text class="s" x="56" y="524">AWS Open Data snapshot</text>
+  <text class="s" x="56" y="541">2026-12-01: 10,139 Parquet</text>
+  <text class="s" x="56" y="558">files, 275 GB</text>
+  <text class="s" x="56" y="582">Classified against Catalogue</text>
+  <text class="s" x="56" y="599">of Life, so species match by name</text>
+
+  <rect class="box" x="320" y="474" width="260" height="150" rx="10"/>
+  <text class="t" x="336" y="500">pipeline/02_gbif_aggregate.py</text>
+  <text class="s" x="336" y="524">280 resumable batches of ~1 GB</text>
+  <text class="s" x="336" y="548">Filters bad records, rounds to</text>
+  <text class="s" x="336" y="565">~1 km, assigns H3 res 5 hexes</text>
+  <text class="s" x="336" y="589">Saves 32 species buckets per</text>
+  <text class="s" x="336" y="606">batch to an external drive</text>
+
+  <rect class="box" x="320" y="650" width="260" height="114" rx="10"/>
+  <text class="t" x="336" y="676">pipeline/03_ranges.py</text>
+  <text class="s" x="336" y="700">Matches names and synonyms to</text>
+  <text class="s" x="336" y="717">tips: 97.5% of records</text>
+  <text class="s" x="336" y="741">Rolls up 1,785 big clades to</text>
+  <text class="s" x="336" y="758">res 3, passing totals up the tree</text>
+
+  <rect class="box" x="640" y="474" width="270" height="150" rx="10" stroke="#f38020" stroke-width="1.6"/>
+  <text class="t" x="656" y="500">Same bucket: v1/occ/</text>
+  <text class="m" x="656" y="524">leaf/part_*.parquet  tip × hex</text>
+  <text class="m" x="656" y="542">clade_r3.parquet     rollups</text>
+  <text class="m" x="656" y="560">clade_stats.parquet</text>
+  <text class="s" x="656" y="586">Sorted by tip, so any clade's</text>
+  <text class="s" x="656" y="603">records are one range scan</text>
+
+  <!-- ranges arrows -->
+  <path class="ln" d="M270,549 H314"/>
+  <path class="ln" d="M450,624 V644"/>
+  <path class="ln" d="M580,707 H612 V560 H634"/>
+  <text class="lb" x="587" y="699">rclone</text>
+  <path class="ln" d="M910,549 H964" stroke="#1a7f37" marker-end="url(#ag)"/>
+  <text class="lb" x="914" y="539" fill="#1a7f37">range</text>
+  <text class="lb" x="914" y="567" fill="#1a7f37">requests</text>
+  <!-- taxonomy feeds the name matching -->
+  <path d="M155,254 V420 Q155,430 165,430 H296 Q306,430 306,440 V700 H314" stroke="#57606a" stroke-width="1.4" fill="none" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <text class="lb" x="176" y="422">names and synonyms</text>
+
+  <!-- ===== tooling ===== -->
+  <line x1="40" y1="790" x2="1200" y2="790" stroke="#eaeef2"/>
+  <rect x="40" y="806" width="230" height="66" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text class="t" x="56" y="832">Basemap</text>
+  <text class="s" x="56" y="854">CARTO dark tiles, globe view</text>
+  <rect x="320" y="806" width="260" height="66" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text class="t" x="336" y="832">scripts/dev_server.py</text>
+  <text class="s" x="336" y="854">Local preview with range support</text>
+  <rect x="640" y="806" width="270" height="66" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text class="t" x="656" y="832">scripts/upload_data.sh</text>
+  <text class="s" x="656" y="854">rclone syncs data/v1 to R2</text>
+  <rect x="970" y="806" width="230" height="66" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text class="t" x="986" y="832">Credits</text>
+  <text class="s" x="986" y="854">Open Tree (CC0) · GBIF.org</text>
+</svg>

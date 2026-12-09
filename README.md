@@ -18,18 +18,7 @@ cellular life down to individual species.
 
 ## How it works
 
-```
-Open Tree synthesis + OTT taxonomy        GBIF snapshot (AWS Open Data, ~3B records)
-        │  pipeline/01_tree.py                    │  pipeline/02_gbif_aggregate.py (DuckDB + H3)
-        ▼                                         ▼
-Parquet "bands" + search shards      species x H3 cell counts
-        │                                         │  pipeline/03_ranges.py (name + synonym crosswalk)
-        ▼                                         ▼
-                       Cloudflare R2  (tree/, search/, occ/)
-                                         │  HTTP range requests
-                                         ▼
-        site/index.html (DuckDB WASM, Canvas, MapLibre, h3-js)  ──►  Cloudflare Workers static assets
-```
+![Architecture](docs/architecture.svg)
 
 The trick that makes 2.7 million nodes browsable without a server:
 
@@ -41,7 +30,8 @@ The trick that makes 2.7 million nodes browsable without a server:
 ## Repo layout
 
 ```
-site/index.html          the whole front end (deployed by Cloudflare Pages)
+site/index.html          the whole front end (deployed as a Cloudflare Worker)
+docs/architecture.svg    the diagram above
 pipeline/00_download.sh  fetch Open Tree synthesis + taxonomy
 pipeline/01_tree.py      build data/v1 (bands, id index, search shards, manifest)
 pipeline/02_gbif_aggregate.py  GBIF snapshot -> species x H3 cell counts (run on EC2 for the full set)
