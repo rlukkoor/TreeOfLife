@@ -197,7 +197,6 @@ def run_batches(args, state):
     log(f"{len(batches) - len(todo)} of {len(batches)} batches already done, {len(todo)} to go. "
         f"Press Ctrl+C any time to pause; rerun the same command to resume.")
     con = connect(None, args.memory, args.temp, args.threads, need_h3=True)
-    con.execute("SET enable_progress_bar = false;")
     started, times, ran = time.time(), [], 0
     try:
         for i in todo:
@@ -211,6 +210,8 @@ def run_batches(args, state):
             tmp = out.with_name(out.name + ".tmp")
             shutil.rmtree(tmp, ignore_errors=True)
             t0 = time.time()
+            done_so_far = len(batches) - len(todo) + ran
+            log(f"  batch {i + 1}/{len(batches)} ({len(batches[i])} files, {100 * done_so_far / len(batches):.0f}% of the run done so far)")
             for attempt in range(1, 4):
                 try:
                     con.execute(f"COPY ({batch_sql(batches[i], args)}) TO '{tmp}' "
