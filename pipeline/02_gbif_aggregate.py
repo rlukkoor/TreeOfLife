@@ -134,8 +134,17 @@ def batch_sql(files, args):
 
 
 # ---------------------------------------------------------------- state
+def check_volume(work):
+    """Refuse to run if --work is on an external drive that isn't plugged in."""
+    parts = Path(str(work)).parts  # Path collapses '//' so '/Volumes//X' -> ('/', 'Volumes', 'X', ...)
+    if len(parts) > 2 and parts[1] == "Volumes" and not Path("/", "Volumes", parts[2]).is_dir():
+        raise SystemExit(f"The drive '{parts[2]}' isn't mounted (/Volumes/{parts[2]} doesn't exist). "
+                         f"Plug it in and run the same command again. Nothing was changed.")
+
+
 def load_or_init_state(args, src):
     work = args.work
+    check_volume(work)
     state_path = work / "state.json"
     settings = {
         "snapshot": args.snapshot, "source": src, "filter": args.filter or None,
