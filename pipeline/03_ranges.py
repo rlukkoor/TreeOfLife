@@ -70,6 +70,9 @@ def main():
     tax_path = args.taxonomy or find_one("**/taxonomy.tsv")
     syn_path = args.synonyms or find_one("**/synonyms.tsv")
     meta = json.loads((args.gbif / "meta.json").read_text())
+    def gbif_src(name):  # folder of parts (current) or single file (older runs)
+        d = args.gbif / name
+        return f"{d}/*.parquet" if d.is_dir() else f"{args.gbif}/{name}.parquet"
     if not meta.get("records"):
         raise SystemExit(f"{args.gbif / 'meta.json'} reports 0 records. Fix step 02 first; nothing was changed.")
     manifest_path = args.data / "manifest.json"
@@ -139,7 +142,7 @@ def main():
 
     # ------------------------------------------------------------ crosswalk
     log("Matching GBIF species to tips")
-    sp = con.execute(f"SELECT sid, kingdom, species, n_records FROM read_parquet('{args.gbif}/species.parquet')").fetchnumpy()
+    sp = con.execute(f"SELECT sid, kingdom, species, n_records FROM read_parquet('{gbif_src('species')}')").fetchnumpy()
     sids, leaves = [], []
     report = defaultdict(lambda: {"names": 0, "names_matched": 0, "records": 0, "records_matched": 0, "via_synonym": 0})
     for sid, kingdom, name, nrec in zip(sp["sid"], sp["kingdom"], sp["species"], sp["n_records"]):
@@ -173,7 +176,7 @@ def main():
     con.execute(f"""
         CREATE TABLE leafocc AS
         SELECT x.leaf, o.h3, sum(o.n)::INTEGER AS n
-        FROM read_parquet('{args.gbif}/occ_species.parquet') o JOIN xwalk x USING (sid)
+        FROM read_parquet('{gbif_src('occ_species')}') o JOIN xwalk x USING (sid)
         GROUP BY ALL ORDER BY leaf, h3
     """)
     per = con.execute("SELECT leaf, count(*) AS rows, sum(n) AS recs FROM leafocc GROUP BY leaf ORDER BY leaf").fetchnumpy()
