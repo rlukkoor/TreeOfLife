@@ -14,7 +14,7 @@ Quick test on a laptop (one class):
   python3 pipeline/02_gbif_aggregate.py --snapshot 2026-12-01 --filter "class = 'Mammalia'"
 
 Full run (EC2 in us-east-1, next to the bucket):
-  python3 pipeline/02_gbif_aggregate.py --snapshot 2026-12-01 --memory 100GB --temp /mnt/nvme/tmp
+  python3 pipeline/02_gbif_aggregate.py --snapshot 2026-12-01 --memory 100GB --temp /mnt/nvme/tmp --db /mnt/nvme/work.duckdb
 
 GBIF now classifies against Catalogue of Life, and specieskey is a string id, so this step
 keeps the species *name* and the crosswalk to Open Tree (03_ranges.py) matches on names.
@@ -87,13 +87,15 @@ def main():
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "work" / "gbif")
     ap.add_argument("--memory", help="DuckDB memory limit, e.g. 100GB")
     ap.add_argument("--temp", help="Spill directory (use fast local disk)")
+    ap.add_argument("--db", type=Path, help="Working DuckDB file (default: <out>/work.duckdb; put it on fast local disk)")
     ap.add_argument("--threads", type=int)
     args = ap.parse_args()
 
     src = args.source or f"s3://gbif-open-data-us-east-1/occurrence/{args.snapshot}/occurrence.parquet/*"
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    db_path = out / "work.duckdb"
+    db_path = args.db or out / "work.duckdb"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
     if db_path.exists():
         db_path.unlink()
     con = connect(db_path, args.memory, args.temp, args.threads)
@@ -126,11 +128,12 @@ def main():
 
     # Collapse records to a ~1 km grid first (eBird and friends repeat the same spots millions of times),
     # then assign H3 cells to the distinct points only. Res 5 hexes are ~250 km2, so the rounding is invisible.
-    log("Pass 1: collapsing records to distinct points (this is the long step)")
+    # This is the only pass over S3. Keeping datasetkey here lets the citation counts come from local data.
+    log("Pass 1: reading the snapshot once and collapsing records to distinct points (the long step)")
     con.execute("""
         CREATE TABLE pts AS
         SELECT kingdom, species, round(lat, 2) AS lat, round(lon, 2) AS lon,
-               (year // 10 * 10)::SMALLINT AS decade, count(*)::BIGINT AS n
+               (year // 10 * 10)::SMALLINT AS decade, datasetkey, count(*)::BIGINT AS n
         FROM occ GROUP BY ALL
     """)
     log("Pass 2: assigning H3 cells to distinct coordinates")
@@ -145,6 +148,9 @@ def main():
         FROM pts p JOIN cells c USING (lat, lon)
         GROUP BY ALL
     """)
+    log("Counting records per dataset (for the GBIF citation)")
+    con.execute(f"COPY (SELECT datasetkey, sum(n)::BIGINT AS n FROM pts GROUP BY 1 ORDER BY n DESC) "
+                f"TO '{out / 'datasets.csv'}' (HEADER)")
     con.execute("DROP TABLE pts; DROP TABLE cells;")
     if con.execute("SELECT count(*) FROM agg").fetchone()[0] == 0:
         con.close()
@@ -166,9 +172,6 @@ def main():
         TO '{out / 'occ_species.parquet'}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 122880)
     """)
 
-    log("Counting records per dataset (second pass, for the GBIF citation)")
-    con.execute(f"COPY (SELECT datasetkey, count(*) AS n FROM occ GROUP BY 1 ORDER BY n DESC) "
-                f"TO '{out / 'datasets.csv'}' (HEADER)")
 
     rows, recs, nsp = con.execute("SELECT (SELECT count(*) FROM agg), (SELECT sum(n) FROM agg), (SELECT count(*) FROM sp)").fetchone()
     meta = {
